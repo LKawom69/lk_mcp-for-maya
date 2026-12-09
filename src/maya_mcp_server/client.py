@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +125,52 @@ def raise_for_error(response: CommandResponse) -> None:
     raise MayaExecutionError(sanitize_error_message(detail))
 
 
+# Every per-domain "already injected" set, plus how to re-inject each
+# module. Fork fix #2: these sets live in the server process and outlive a
+# Maya restart, so the key "_default" (or an unchanged host:port) kept
+# claiming a module that the new Maya never received ->
+# ModuleNotFoundError: _mcp_scene. Two repairs use this registry:
+# forget_injections() when a session goes away or appears, and a one-shot
+# re-inject + retry in exec_module_code when Maya reports the module missing.
+_INJECTION_SETS: list[set[str]] = []
+_INJECTION_SPECS: dict[str, dict[str, Any]] = {}
+_MISSING_MODULE_RE = re.compile(
+    r"(?:No module named|name) '(_mcp_[A-Za-z0-9_]+)'(?: is not defined)?"
+)
+
+
+def register_injection_set(injected: set[str]) -> set[str]:
+    """Register a per-domain injected-sessions set with forget_injections()."""
+    if not any(existing is injected for existing in _INJECTION_SETS):
+        _INJECTION_SETS.append(injected)
+    return injected
+
+
+def forget_injections(session_key: str | None = None) -> None:
+    """Forget which sessions carry helper modules.
+
+    session_key=None forgets everything, including the "_default" key used
+    by tool calls that passed no session_key.
+    """
+    for injected in _INJECTION_SETS:
+        if session_key is None:
+            injected.clear()
+        else:
+            injected.discard(session_key)
+            injected.discard("_default")
+
+
+def _missing_helper_module(response: CommandResponse) -> str | None:
+    err = response.error
+    if not err:
+        return None
+    text = json.dumps(err) if isinstance(err, dict) else str(err)
+    match = _MISSING_MODULE_RE.search(text)
+    if match and match.group(1) in _INJECTION_SPECS:
+        return match.group(1)
+    return None
+
+
 async def ensure_module_injected(
     client: BaseMayaClient,
     session_key: str | None,
@@ -150,6 +197,13 @@ async def ensure_module_injected(
     loading. Extra files must carry no __future__ import (it would land
     mid-file = SyntaxError).
     """
+    register_injection_set(injected_sessions)
+    _INJECTION_SPECS[module_name] = {
+        "source_path": source_path,
+        "tmp_prefix": tmp_prefix,
+        "injected_sessions": injected_sessions,
+        "extra_source_paths": extra_source_paths,
+    }
     key = session_key or "_default"
     if key in injected_sessions:
         return
@@ -219,7 +273,13 @@ def module_call(module: str, fn_name: str, *args: Any, **kwargs: Any) -> str:
     )
 
 
-async def exec_module_code(client: BaseMayaClient, code: str) -> Any:
+async def exec_module_code(
+    client: BaseMayaClient,
+    code: str,
+    *,
+    timeout: float | None = None,
+    undo: bool = False,
+) -> Any:
     """Execute injected-module call code and decode the JSON result.
 
     Shared executor for the module_call family: execute with
@@ -227,7 +287,21 @@ async def exec_module_code(client: BaseMayaClient, code: str) -> Any:
     payload. Caching, when a domain wants it, wraps this no-cache core
     (scene_tools._execute_scene_code).
     """
-    response = await client.execute_code(code, result_type="JSON")
+    extra: dict[str, Any] = {}
+    if timeout is not None:
+        extra["timeout"] = timeout
+    if undo:
+        extra["undo"] = True
+    response = await client.execute_code(code, result_type="JSON", **extra)
+    missing = _missing_helper_module(response)
+    if missing is not None:
+        # Maya lost the module (restart, new scene process) while the
+        # host still believed it injected: re-inject once and retry.
+        spec = _INJECTION_SPECS[missing]
+        logger.warning("Helper module %s missing in Maya; re-injecting", missing)
+        spec["injected_sessions"].clear()
+        await ensure_module_injected(client, None, module_name=missing, **spec)
+        response = await client.execute_code(code, result_type="JSON", **extra)
     raise_for_error(response)
     data = response.result
     if isinstance(data, str):
@@ -241,6 +315,7 @@ class BaseMayaClient(ABC):
 
     GET_SESSION_INFO: ClassVar[str]
     EXECUTE_TEMPLATE: ClassVar[str]
+    EXECUTE_EX_TEMPLATE: ClassVar[str]
     CREATE_MODULE_TEMPLATE: ClassVar[str]
     INSTALL_STREAM_CAPTURE: ClassVar[str]
     UNINSTALL_STREAM_CAPTURE: ClassVar[str]
@@ -275,6 +350,16 @@ class BaseMayaClient(ABC):
         # Output buffers for stdout/stderr capture
         self._stdout_buffer: str = ""
         self._stderr_buffer: str = ""
+        # Stream-desync guard (fork fix #1): once a request ends without its
+        # own response having been read (timeout, task cancellation, short
+        # read, foreign response id), the bytes still in flight belong to the
+        # *old* request. Reading on would hand every later call the previous
+        # call's answer. The connection is dropped instead and re-opened
+        # lazily on the next request.
+        self._ever_connected: bool = False
+        self._reset_reason: str | None = None
+        # Bumped on every (re)connect; lets callers notice a fresh channel.
+        self.connection_epoch: int = 0
 
     @property
     def key(self) -> str:
@@ -298,6 +383,7 @@ class BaseMayaClient(ABC):
                 asyncio.open_connection(self.host, self.port),
                 timeout=self.timeout,
             )
+            self._mark_connected()
             logger.info(f"Connected to Maya at {self.host}:{self.port}")
         except asyncio.TimeoutError as e:
             raise MayaTimeoutError(f"Timeout connecting to Maya at {self.host}:{self.port}") from e
@@ -306,8 +392,48 @@ class BaseMayaClient(ABC):
                 f"Failed to connect to Maya at {self.host}:{self.port}: {e}"
             ) from e
 
+    def _mark_connected(self) -> None:
+        self._ever_connected = True
+        self._reset_reason = None
+        self.connection_epoch += 1
+
+    def _reset_stream(self, reason: str) -> None:
+        """Drop a connection whose byte stream can no longer be trusted.
+
+        Synchronous on purpose: it runs from except-blocks that may be
+        handling a CancelledError, where awaiting is not allowed to block.
+        """
+        writer = self._writer
+        self._writer = None
+        self._reader = None
+        self._reset_reason = reason
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        logger.warning(
+            "Dropped connection to %s:%s (%s); will reconnect", self.host, self.port, reason
+        )
+
+    async def _ensure_connected(self) -> None:
+        """Re-open a connection that _reset_stream dropped.
+
+        Only reconnects a client that was connected before and lost its
+        stream to a reset - a never-connected or deliberately disconnected
+        client keeps raising 'not connected'.
+        """
+        if self._writer is not None and self._reader is not None:
+            return
+        if not self._ever_connected or self._reset_reason is None:
+            return
+        reason = self._reset_reason
+        await self.connect()
+        logger.info("Reconnected to %s:%s after: %s", self.host, self.port, reason)
+
     async def disconnect(self) -> None:
         """Close connection to Maya."""
+        self._reset_reason = None
         dedicated = self._dedicated_port
         if dedicated is not None and self._writer:
             # T-18a: close the dedicated commandPort bootstrap() opened for
@@ -460,6 +586,10 @@ class BaseMayaClient(ABC):
         self,
         code: str,
         result_type: ResultType | str = ResultType.NONE,
+        *,
+        timeout: float | None = None,
+        undo: bool = False,
+        capture_output: bool = False,
     ) -> CommandResponse:
         """
         Execute Python code in Maya and return the result.
@@ -490,11 +620,18 @@ class BaseMayaClient(ABC):
         # Qt server JSON protocol over the framed channel. There is no
         # retry: execution errors are returned in the response (never
         # raised here) and reach callers through the two error paths.
-        response = await self._send_receive(
-            self.EXECUTE_TEMPLATE,
-            {"code": code, "result_type": result_type.value},
-            raise_on_error=False,
-        )
+        params: dict[str, Any] = {"code": code, "result_type": result_type.value}
+        template = self.EXECUTE_TEMPLATE
+        if undo or capture_output:
+            params["undo"] = undo
+            params["capture_output"] = capture_output
+            template = self.EXECUTE_EX_TEMPLATE
+        if timeout is None:
+            response = await self._send_receive(template, params, raise_on_error=False)
+        else:
+            response = await self._send_receive(
+                template, params, raise_on_error=False, call_timeout=timeout
+            )
 
         # Decode JSON result if needed (same as commandPort path)
         if result_type == ResultType.JSON and response.result is not None:
@@ -505,7 +642,9 @@ class BaseMayaClient(ABC):
                     decoded_result = json.loads(response.result)
                 else:
                     decoded_result = response.result
-                return CommandResponse(result=decoded_result, error=response.error)
+                return CommandResponse(
+                    result=decoded_result, error=response.error, output=response.output
+                )
             except json.JSONDecodeError:
                 pass  # Keep as string if not valid JSON
 
@@ -515,7 +654,11 @@ class BaseMayaClient(ABC):
 
     @abstractmethod
     async def _send_receive(
-        self, method: str, params: dict[str, Any] | None = None, raise_on_error: bool = True
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        raise_on_error: bool = True,
+        call_timeout: float | None = None,
     ) -> CommandResponse:
         """
         Send command to Maya and receive response.
@@ -556,6 +699,10 @@ class MayaClient(BaseMayaClient):
     # Command templates that use __import__ to access the persistent _mcp module
     GET_SESSION_INFO = f"{_MCP_HELPER}.get_session_info()"
     EXECUTE_TEMPLATE = f"{_MCP_HELPER}.execute({{code!r}}, {{result_type!r}})"
+    EXECUTE_EX_TEMPLATE = (
+        f"{_MCP_HELPER}.execute({{code!r}}, {{result_type!r}}, "
+        "undo={undo!r}, capture_output={capture_output!r})"
+    )
     CREATE_MODULE_TEMPLATE = f"{_MCP_HELPER}.create_module({{name!r}}, {{code!r}}, {{overwrite!r}})"
     INSTALL_STREAM_CAPTURE = f"{_MCP_HELPER}.install_stream_capture()"
     UNINSTALL_STREAM_CAPTURE = f"{_MCP_HELPER}.uninstall_stream_capture()"
@@ -576,7 +723,11 @@ class MayaClient(BaseMayaClient):
         self._port_type: PortType = PortType.UNKNOWN
 
     async def _send_receive(
-        self, method: str, params: dict[str, Any] | None = None, raise_on_error: bool = True
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        raise_on_error: bool = True,
+        call_timeout: float | None = None,
     ) -> CommandResponse:
         """
         Send command to Maya commandPort and receive response.
@@ -595,9 +746,6 @@ class MayaClient(BaseMayaClient):
             MayaUnavailableError: If the connection is lost mid-request
             MayaExecutionError: If communication fails or raise_on_error is True and command errors
         """
-        if not self._writer or not self._reader:
-            raise MayaConnectionError("Not connected to Maya")
-
         # Format the command template with params
         if params:
             command = method.format(**params)
@@ -605,6 +753,10 @@ class MayaClient(BaseMayaClient):
             command = method
 
         async with self._lock:
+            await self._ensure_connected()
+            if not self._writer or not self._reader:
+                raise MayaConnectionError("Not connected to Maya")
+            timeout = self.timeout if call_timeout is None else call_timeout
             try:
                 # Send command - commandPort executes on newline, so the
                 # terminator is unconditional: without it the
@@ -618,9 +770,10 @@ class MayaClient(BaseMayaClient):
                 while True:
                     chunk = await asyncio.wait_for(
                         self._reader.read(self.buffer_size),
-                        timeout=self.timeout,
+                        timeout=timeout,
                     )
                     if not chunk:
+                        self._reset_stream("connection closed mid-response")
                         raise MayaUnavailableError(
                             f"Connection closed on {self.host}:{self.port} "
                             "before response terminator"
@@ -646,7 +799,9 @@ class MayaClient(BaseMayaClient):
                             else:
                                 raise MayaExecutionError(str(error))
                         return CommandResponse(
-                            result=response.get("result"), error=response.get("error")
+                            result=response.get("result"),
+                            error=response.get("error"),
+                            output=response.get("output"),
                         )
                     else:
                         # It's JSON but not our structured format, treat as raw result
@@ -656,14 +811,24 @@ class MayaClient(BaseMayaClient):
                     return CommandResponse(result=response_str, error=None)
 
             except asyncio.TimeoutError as e:
-                raise MayaTimeoutError("Timeout waiting for Maya response") from e
+                self._reset_stream(f"timeout after {timeout}s")
+                raise MayaTimeoutError(
+                    f"Timeout waiting for Maya response after {timeout}s. The connection "
+                    "was reset; Maya may still be running the command - the next call "
+                    "reconnects and waits behind it."
+                ) from e
+            except asyncio.CancelledError:
+                self._reset_stream("request cancelled")
+                raise
             except (ConnectionError, asyncio.IncompleteReadError) as e:
+                self._reset_stream(f"connection lost: {e}")
                 raise MayaUnavailableError(
                     f"Connection lost on {self.host}:{self.port}: {e}"
                 ) from e
             except (MayaExecutionError, MayaUnavailableError):
                 raise
             except Exception as e:
+                self._reset_stream(f"communication error: {type(e).__name__}")
                 raise MayaExecutionError(f"Error communicating with Maya: {e}") from e
 
     async def _detect_port_type(self) -> PortType:
@@ -1020,6 +1185,7 @@ class MayaQtClient(BaseMayaClient):
 
     GET_SESSION_INFO = "get_session_info"
     EXECUTE_TEMPLATE = "execute"
+    EXECUTE_EX_TEMPLATE = "execute"
     CREATE_MODULE_TEMPLATE = "create_module"
     INSTALL_STREAM_CAPTURE = "install_stream_capture"
     UNINSTALL_STREAM_CAPTURE = "uninstall_stream_capture"
@@ -1040,6 +1206,7 @@ class MayaQtClient(BaseMayaClient):
                     asyncio.open_connection(self.host, self.port),
                     timeout=self.timeout,
                 )
+                self._mark_connected()
                 logger.info(f"Connected to Qt server at {self.host}:{self.port}")
                 return
             except (OSError, asyncio.TimeoutError) as e:
@@ -1094,7 +1261,11 @@ class MayaQtClient(BaseMayaClient):
         return f"Module '{name}' created"
 
     async def _send_receive(
-        self, method: str, params: dict[str, Any] | None = None, raise_on_error: bool = True
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        raise_on_error: bool = True,
+        call_timeout: float | None = None,
     ) -> CommandResponse:
         """Send JSON request to Qt server and receive response.
 
@@ -1107,10 +1278,11 @@ class MayaQtClient(BaseMayaClient):
         Returns:
             CommandResponse with result and error attributes
         """
-        if not self._writer or not self._reader:
-            raise MayaUnavailableError("Not connected to Qt server")
-
         async with self._lock:
+            await self._ensure_connected()
+            if not self._writer or not self._reader:
+                raise MayaUnavailableError("Not connected to Qt server")
+            timeout = self.timeout if call_timeout is None else call_timeout
             # Generate request ID
             self._request_counter += 1
             request_id = f"req-{self._request_counter}"
@@ -1129,21 +1301,21 @@ class MayaQtClient(BaseMayaClient):
 
                 # Read one length-prefixed response frame
                 header = await asyncio.wait_for(
-                    self._reader.readexactly(FRAME_HEADER_SIZE), timeout=self.timeout
+                    self._reader.readexactly(FRAME_HEADER_SIZE), timeout=timeout
                 )
                 frame_len = int.from_bytes(header, "big")
                 if frame_len > MAX_FRAME_SIZE:
+                    self._reset_stream("oversize response frame")
                     raise MayaExecutionError(
                         f"response frame {frame_len}B exceeds cap {MAX_FRAME_SIZE}B"
                     )
-                body = await asyncio.wait_for(
-                    self._reader.readexactly(frame_len), timeout=self.timeout
-                )
+                body = await asyncio.wait_for(self._reader.readexactly(frame_len), timeout=timeout)
 
                 response = json.loads(body.decode("utf-8"))
 
                 # Validate response ID
                 if response.get("id") != request_id:
+                    self._reset_stream("response id mismatch")
                     raise MayaExecutionError(
                         f"Response ID mismatch: expected {request_id}, got {response.get('id')}"
                     )
@@ -1154,17 +1326,32 @@ class MayaQtClient(BaseMayaClient):
                     raise MayaExecutionError(_domain_error_text(response["error"]))
 
                 # Return CommandResponse
-                return CommandResponse(result=response.get("result"), error=response.get("error"))
+                return CommandResponse(
+                    result=response.get("result"),
+                    error=response.get("error"),
+                    output=response.get("output"),
+                )
 
             except asyncio.TimeoutError as e:
-                raise MayaTimeoutError("Timeout waiting for Qt server response") from e
+                self._reset_stream(f"timeout after {timeout}s")
+                raise MayaTimeoutError(
+                    f"Timeout waiting for Qt server response after {timeout}s. The connection "
+                    "was reset; Maya may still be running the command - the next call "
+                    "reconnects and waits behind it."
+                ) from e
+            except asyncio.CancelledError:
+                self._reset_stream("request cancelled")
+                raise
             except (MayaUnavailableError, MayaExecutionError):
                 raise
             except (ConnectionError, asyncio.IncompleteReadError) as e:
+                self._reset_stream(f"connection lost: {e}")
                 raise MayaUnavailableError("Connection closed by Qt server") from e
             except json.JSONDecodeError as e:
+                # A whole frame was consumed, so the stream itself is still aligned.
                 raise MayaExecutionError(f"Invalid JSON response from Qt server: {e}") from e
             except Exception as e:
+                self._reset_stream(f"communication error: {type(e).__name__}")
                 raise MayaExecutionError(f"Error communicating with Qt server: {e}") from e
 
     async def ping(self) -> bool:

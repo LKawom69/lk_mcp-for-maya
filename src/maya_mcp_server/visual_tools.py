@@ -21,7 +21,7 @@ from typing import Any
 
 import mcp.types as mt
 
-from maya_mcp_server.client import exec_module_code, module_call
+from maya_mcp_server.client import ensure_module_injected, exec_module_code, module_call
 from maya_mcp_server.pipeline import TOOL_ANNOTATIONS
 from maya_mcp_server.security import (
     CaptureEmptyError,
@@ -29,7 +29,6 @@ from maya_mcp_server.security import (
     InputValidationError,
     InvalidCaptureError,
 )
-from maya_mcp_server.types import ResultType
 
 
 logger = logging.getLogger(__name__)
@@ -50,14 +49,14 @@ async def _ensure_visual_injected(client: Any, session_key: str | None) -> None:
     first, so the omui/PySide imports inside the module can never fire
     where they would explode.
     """
-    key = session_key or "_default"
-    if key in _visual_injected:
-        return
-    source = _MODULE_SOURCE.read_text(encoding="utf-8")
-    await client.write_module("_mcp_visual", source, overwrite=True)
-    await client.execute_code("import _mcp_visual", ResultType.NONE)
-    _visual_injected.add(key)
-    logger.info("Injected _mcp_visual module into session %s", key)
+    await ensure_module_injected(
+        client,
+        session_key,
+        module_name="_mcp_visual",
+        source_path=_MODULE_SOURCE,
+        tmp_prefix="_mcp_visual_src_",
+        injected_sessions=_visual_injected,
+    )
 
 
 def _require_gui_channel(client: Any) -> None:

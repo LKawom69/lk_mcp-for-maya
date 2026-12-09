@@ -19,6 +19,7 @@ from maya_mcp_server.connection_guide import (
     uninstall_user_setup,
 )
 from maya_mcp_server.export_tools import register_export_tools
+from maya_mcp_server.fork_tools import register_fork_tools
 from maya_mcp_server.introspect_tools import register_introspect_tools
 from maya_mcp_server.pipeline import TOOL_ANNOTATIONS, SecurityPipeline
 from maya_mcp_server.scene_tools import mark_dirty, register_scene_tools
@@ -33,6 +34,7 @@ from maya_mcp_server.security import (
     validate_session_key,
 )
 from maya_mcp_server.session_manager import SessionManager
+from maya_mcp_server.settings import max_call_timeout, undo_default
 from maya_mcp_server.types import ClientType, OutputBuffer, ResultType, SessionInfo
 from maya_mcp_server.utils import is_loopback_host
 from maya_mcp_server.visual_tools import register_visual_tools
@@ -41,7 +43,7 @@ from maya_mcp_server.visual_tools import register_visual_tools
 logger = logging.getLogger(__name__)
 
 # Security configuration
-_security_config = SecurityConfig()
+_security_config = SecurityConfig.from_env()
 
 
 def _product_version() -> str:
@@ -138,6 +140,16 @@ mcp = FastMCP(
         "- scene_export: Export the scene (or named objects) to FBX/OBJ/USD\n"
         "  (path normalized, parents auto-created, overwrite opt-in,\n"
         "  selection restored; Alembic is not supported)\n\n"
+        "## Rendering (fork)\n"
+        "- scene_render_start: local preview render as a background job\n"
+        "  (Render.exe on a scene copy; Maya stays usable) ->\n"
+        "  render_job_status / render_job_cancel\n"
+        "- deadline_workers / deadline_submit: farm, ONLY when the user asks\n"
+        "  for Deadline; submit checks for an available Worker first\n\n"
+        "## FX (fork)\n"
+        "- fx_nparticle_emitter, fx_ncache_create/list/delete (nParticles/nCache)\n"
+        "- fx_vdb_import: EmberGen/OpenVDB sequences as Redshift volumes\n"
+        "- fx_mash_network: MASH networks; fx_alembic_import: AbcImport\n\n"
         "## General Tools\n"
         "- list_sessions: Discover active Maya sessions\n"
         "  (if empty, call maya_setup_guide for connection help)\n"
@@ -145,7 +157,8 @@ mcp = FastMCP(
         "  with overwrite semantics; disambiguated from execute_code (use execute_code\n"
         "  for one-off snippets, queries, or expression evaluation)\n"
         "- execute_code: Execute arbitrary Python code with full session\n"
-        "  privileges in an active session; irreversible (cannot be undone);\n"
+        "  privileges in an active session; one undo chunk per call, print()\n"
+        "  output comes back with the result, per-call timeout=;\n"
         "  returns structured response envelopes via result_type; disambiguated from\n"
         "  write_module (module definition) and domain-specific scene tools\n\n"
         "Best practices:\n"
@@ -174,6 +187,7 @@ _audit_logger = (
 register_asset_tools(mcp, audit=_audit_logger)
 register_export_tools(mcp)
 register_introspect_tools(mcp)
+register_fork_tools(mcp)
 
 # Unified security pipeline: every tool call passes through validation,
 # rate limiting, pattern scanning, the safe_mode code allowlist, and the
@@ -371,14 +385,17 @@ async def execute_code(
     code: str,
     result_type: str = "NONE",
     session_key: str | None = None,
+    timeout: float | None = None,
+    undo: bool | None = None,
+    capture_output: bool = True,
 ) -> Any:
     """Execute arbitrary Python code in an active Maya session.
 
     Runs arbitrary code with full session privileges of the connected Maya
-    process. Execution is irreversible and cannot be undone (modifications
-    do not register an automatic undo chunk). The return value shape is
-    governed by the result_type envelope parameter.
-    Requires an established Maya session (discoverable via list_sessions).
+    process. By default the whole call is one undo chunk named
+    "mcp_execute_code": one Ctrl+Z in Maya (or cmds.undo() in a later call)
+    reverts everything it changed. File operations (open/new scene,
+    references) and anything with undo off stay irreversible.
 
     Under safe_mode (MAYA_MCP_SAFE_MODE, opt-in, default off) the code
     payload passes a deny-by-default allowlist checked on the parsed code
@@ -392,28 +409,32 @@ async def execute_code(
     Successful responses carry mode: "safe" on their structured payload.
     This catches slips, it is not a sandbox — code that passes
     still runs with full session privileges.
+    mel.eval(...) is allowed; bare Python eval( is blocked.
 
     Args:
         code: Python code to execute in Maya.
         result_type: Return envelope handling for the execution result:
             - "NONE": Execute statements, don't capture result (returns None)
-            - "JSON": Evaluate expression, JSON-encode result
+            - "JSON": Evaluate expression, JSON-encode result (Maya API
+              values such as MVector become lists, other objects their repr)
             - "RAW": Evaluate expression, return string representation
         session_key: Maya session key (optional if only one session exists).
+        timeout: Seconds to wait for Maya (default MAYA_MCP_TIMEOUT, 60;
+            capped by MAYA_MCP_MAX_TIMEOUT). If it runs out the connection
+            is reset; Maya keeps working and the next call waits behind it.
+            For renders use scene_render_start instead.
+        undo: Wrap the call in one undo chunk (default on, MAYA_MCP_UNDO_DEFAULT).
+        capture_output: Return what the code printed.
 
     Returns:
-        Captured result formatted according to result_type (None if result_type is "NONE").
-
-    Note:
-        stdout and stderr are captured and exposed via the
-        maya://sessions/{session_key}/output MCP Resource.
+        The result formatted according to result_type. When the code printed
+        something (and capture_output is on) the reply is an envelope:
+        {"result": <result>, "stdout": "...", "stderr": "...", "truncated": bool}.
 
     Example:
-        # Execute statements (irreversible full privilege execution)
         execute_code("import maya.cmds as cmds; cmds.polyCube(name='GEO_cube')")
-
-        # Get JSON result
         execute_code("cmds.ls(type='mesh')", result_type="JSON")
+        execute_code("import maya.mel as mel; mel.eval('polySphere')")
     """
     # Semantic validation (size/session checks run in the SecurityPipeline)
     try:
@@ -422,12 +443,21 @@ async def execute_code(
         raise InputValidationError(
             f"Invalid result_type '{result_type}': must be NONE, JSON, or RAW"
         )
+    if timeout is not None:
+        cap = max_call_timeout()
+        if not (0 < timeout <= cap):
+            raise InputValidationError(
+                f"timeout must be > 0 and <= {cap:g}s (MAYA_MCP_MAX_TIMEOUT)"
+            )
+    use_undo = undo_default() if undo is None else undo
 
     manager = get_session_manager()
     client = await manager.get_client(session_key)
 
     try:
-        result = await client.execute_code(code, rt)
+        result = await client.execute_code(
+            code, rt, timeout=timeout, undo=use_undo, capture_output=capture_output
+        )
     except Exception as e:
         # Sanitize error messages to avoid leaking internal paths.
         # Coded exceptions keep their [code] prefix via .message.
@@ -436,19 +466,39 @@ async def execute_code(
             raise type(e)(sanitize_error_message(raw), suggestion=e.suggestion) from e
         raise type(e)(sanitize_error_message(raw)) from e
 
-    # Fetch any buffered output and store it in the client
-    try:
-        output = await client.get_buffered_output()
-        client.append_output(output.stdout, output.stderr)
-    except Exception as e:
-        logger.debug(f"Failed to get buffered output: {e}")
-
     # Mark scene cache dirty after code execution
     mark_dirty(session_key)
 
-    # Surface Maya-side execution errors instead of silently dropping them
+    output = result.output or {}
+    printed_out = str(output.get("stdout", "") or "")
+    printed_err = str(output.get("stderr", "") or "")
+    # Keep the session-wide output resource in step for readers that use it.
+    client.append_output(printed_out, printed_err)
+    if not capture_output:
+        try:
+            buffered = await client.get_buffered_output()
+            client.append_output(buffered.stdout, buffered.stderr)
+        except Exception as e:
+            logger.debug(f"Failed to get buffered output: {e}")
+
+    # Surface Maya-side execution errors instead of silently dropping them;
+    # printed output goes into the error text so a failing script's prints
+    # are not lost.
+    if result.error and (printed_out or printed_err):
+        try:
+            raise_for_error(result)
+        except PipelineError as e:
+            tail = (printed_out + printed_err)[-4000:]
+            raise type(e)(f"{e.message}\n--- output ---\n{tail}") from e
     raise_for_error(result)
 
+    if printed_out or printed_err:
+        return {
+            "result": result.result,
+            "stdout": printed_out,
+            "stderr": printed_err,
+            "truncated": bool(output.get("truncated", False)),
+        }
     return result.result
 
 

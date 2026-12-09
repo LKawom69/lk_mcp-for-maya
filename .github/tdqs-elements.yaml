@@ -365,5 +365,54 @@
       ]
     }
   },
-  "coverage_exemptions": {}
+  "coverage_exemptions": {
+    "scene_render_start": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "render_job_status": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "render_job_cancel": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "deadline_workers": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "deadline_submit": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_nparticle_emitter": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_ncache_create": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_ncache_list": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_ncache_delete": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_vdb_import": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_mash_network": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
+    "fx_alembic_import": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    }
+  }
 }
