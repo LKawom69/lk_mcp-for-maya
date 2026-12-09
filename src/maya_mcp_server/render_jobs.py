@@ -303,7 +303,15 @@ def find_deadlinecommand(deadline_path: str | None = None) -> str | None:
     if override:
         return override if Path(override).is_file() else None
     names = ["deadlinecommand.exe", "deadlinecommand"]
-    for base in (deadline_path, os.environ.get("DEADLINE_PATH")):
+    # Claude Desktop starts MCP servers without most of the user's
+    # environment, so DEADLINE_PATH is often missing: fall back to the
+    # default install locations.
+    defaults = [
+        r"C:\Program Files\Thinkbox\Deadline10\bin",
+        "/opt/Thinkbox/Deadline10/bin",
+        "/Applications/Thinkbox/Deadline10/Resources",
+    ]
+    for base in (deadline_path, os.environ.get("DEADLINE_PATH"), *defaults):
         if base:
             for name in names:
                 cand = Path(base) / name
