@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -100,9 +101,12 @@ class TestStartStop:
         )
 
         await session_manager.start()
+        # fork: the first scan runs in the background; tool calls wait for it
+        await session_manager.wait_for_initial_scan(timeout=5)
 
         assert session_manager._running is True
         mock_scan.assert_called_once()
+        await session_manager.stop()
 
     @pytest.mark.asyncio
     async def test_start_idempotent(self, session_manager: SessionManager, mocker) -> None:
@@ -113,9 +117,27 @@ class TestStartStop:
 
         await session_manager.start()
         await session_manager.start()
+        await session_manager.wait_for_initial_scan(timeout=5)
 
         # Should only scan once
         mock_scan.assert_called_once()
+        await session_manager.stop()
+
+    @pytest.mark.asyncio
+    async def test_start_does_not_wait_for_a_slow_scan(
+        self, session_manager: SessionManager, mocker
+    ) -> None:
+        """A hung Maya must not block the MCP handshake (fork)."""
+        gate = asyncio.Event()
+
+        async def slow_scan() -> None:
+            await gate.wait()
+
+        mocker.patch.object(session_manager, "_scan_for_sessions", side_effect=slow_scan)
+        await asyncio.wait_for(session_manager.start(), timeout=1)
+        gate.set()
+        await session_manager.wait_for_initial_scan(timeout=5)
+        await session_manager.stop()
 
     @pytest.mark.asyncio
     async def test_stop_disconnects_sessions(

@@ -116,10 +116,12 @@ class SessionManager:
         self._running = True
         logger.info(f"Starting session manager (client_type={self.client_type.value})")
 
-        # Do initial scan
-        await self._scan_for_sessions()
-
-        # Start background scanning task
+        # The first scan runs in the background (fork): a busy or hung Maya
+        # makes a probe wait up to MAYA_MCP_TIMEOUT per port, and awaiting it
+        # here kept the server from answering the MCP handshake - the client
+        # gave up with "Request timed out". Tool calls wait for this first
+        # scan instead (get_client).
+        self._initial_scan_done = asyncio.Event()
         self._scan_task = asyncio.create_task(self._background_scan())
 
     async def stop(self) -> None:
@@ -153,6 +155,14 @@ class SessionManager:
         consecutive_errors = 0
         max_backoff = 60.0
 
+        try:
+            await self._scan_for_sessions()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Initial session scan failed: {e}")
+        finally:
+            self._initial_scan_done.set()
         while self._running:
             try:
                 await asyncio.sleep(self.scan_interval)
@@ -331,6 +341,16 @@ class SessionManager:
             except Exception:
                 pass
 
+    async def wait_for_initial_scan(self, timeout: float = 90.0) -> None:
+        """Let the first tool call see the sessions the startup scan finds."""
+        event = getattr(self, "_initial_scan_done", None)
+        if event is None or event.is_set():
+            return
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Initial session scan still running after %ss", timeout)
+
     async def list_sessions(self) -> list[SessionInfo]:
         """
         List all running Maya sessions.
@@ -338,6 +358,7 @@ class SessionManager:
         Returns:
             List of key properties about each session
         """
+        await self.wait_for_initial_scan()
         results: list[SessionInfo] = []
 
         for key, client in list(self._sessions.items()):
@@ -380,6 +401,7 @@ class SessionManager:
 
         Stream capture is automatically installed on first access to each session.
         """
+        await self.wait_for_initial_scan()
         # Auto-select if only one session and no explicit host:port
         client: BaseMayaClient
         if session_key is None:
