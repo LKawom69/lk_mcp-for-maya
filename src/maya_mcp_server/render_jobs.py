@@ -347,25 +347,30 @@ async def run_deadlinecommand(exe: str, args: Sequence[str], timeout: float = 60
 def parse_key_values(text: str) -> list[dict[str, str]]:
     """Parse -GetSlave output (key=value lines, one block per Worker).
 
-    A new block starts at a blank line or when a key repeats.
+    A new block starts at a blank line or when the block's FIRST key comes
+    round again. Other repeated keys stay in their block (first value wins):
+    some Workers carry a key twice, which used to split one Worker in two.
     """
     blocks: list[dict[str, str]] = []
     current: dict[str, str] = {}
+    first_key: str | None = None
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             if current:
                 blocks.append(current)
-                current = {}
+                current, first_key = {}, None
             continue
         if "=" not in line:
             continue
         key, _, value = line.partition("=")
         key = key.strip()
-        if key in current:
+        if current and key == first_key:
             blocks.append(current)
-            current = {}
-        current[key] = value.strip()
+            current, first_key = {}, None
+        if first_key is None:
+            first_key = key
+        current.setdefault(key, value.strip())
     if current:
         blocks.append(current)
     return blocks
@@ -419,7 +424,15 @@ async def deadline_workers(exe: str) -> list[dict[str, Any]]:
     if not names:
         return []
     detail = await run_deadlinecommand(exe, ["-GetSlave", ",".join(names)])
-    return [summarize_worker(b) for b in parse_key_values(detail) if b]
+    seen: set[str] = set()
+    workers = []
+    for block in parse_key_values(detail):
+        worker = summarize_worker(block)
+        if worker["name"] in seen:
+            continue
+        seen.add(worker["name"])
+        workers.append(worker)
+    return workers
 
 
 def write_info_file(path: Path, entries: dict[str, Any]) -> None:

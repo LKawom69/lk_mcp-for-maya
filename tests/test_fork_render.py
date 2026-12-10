@@ -181,6 +181,13 @@ class TestDeadline:
         blocks = rj.parse_key_values(GET_SLAVE)
         assert [b["SlaveName"] for b in blocks] == ["RN-001", "RN-002", "RN-003"]
 
+    def test_repeated_inner_key_does_not_split_a_worker(self):
+        text = "HostName=Nemo\nSlaveName=Nemo\nSlaveState=Stalled\nPools=a\nPools=b\n"
+        text += "HostName=X\nSlaveName=X\nSlaveState=Idle\n"
+        blocks = rj.parse_key_values(text)
+        assert [b["SlaveName"] for b in blocks] == ["Nemo", "X"]
+        assert blocks[0]["Pools"] == "a"
+
     def test_availability(self):
         workers = [rj.summarize_worker(b) for b in rj.parse_key_values(GET_SLAVE)]
         avail = {w["name"]: w["available"] for w in workers}
