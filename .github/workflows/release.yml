@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: install (locked)
-        run: uv sync --frozen   # D-112 dual-track: release tests run on the locked set
+        run: uv sync --locked   # D-112 dual-track: release tests run on the locked set
       - name: pytest
         run: uv run python -m pytest -q
 
