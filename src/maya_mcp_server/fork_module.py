@@ -16,6 +16,7 @@ Iron rules shared with the rest of the package:
 from __future__ import annotations
 
 import glob
+import math
 import os
 import re
 from typing import Any
@@ -355,7 +356,9 @@ def ncache_create(
     for cache in caches:
         path = cmds.getAttr(cache + ".cachePath") or ""
         base = cmds.getAttr(cache + ".cacheName") or ""
-        files.extend(sorted(glob.glob(os.path.join(path, base + "*"))))
+        files.extend(
+            sorted(f.replace("\\", "/") for f in glob.glob(os.path.join(path, base + "*")))
+        )
     return {
         "targets": targets,
         "cache_nodes": caches,
@@ -605,6 +608,13 @@ def mash_network(
             return _err("invalid_distribution", f"use one of {sorted(_DISTRIBUTE_TYPES)}")
         cmds.setAttr(distribute + ".arrangement", _DISTRIBUTE_TYPES[distribution])
         applied["arrangement"] = distribution
+        if distribution == "grid" and _has_attr(distribute, "gridx"):
+            # Grid ignores pointCount: lay `count` out as a flat square.
+            side = max(1, int(math.ceil(math.sqrt(max(count, 1)))))
+            cmds.setAttr(distribute + ".gridx", side)
+            cmds.setAttr(distribute + ".gridy", 1)
+            cmds.setAttr(distribute + ".gridz", side)
+            applied["grid"] = [side, 1, side]
         if distribution == "mesh" and distribute_mesh:
             mesh_shapes = cmds.listRelatives(distribute_mesh, shapes=True, fullPath=True) or [
                 distribute_mesh
@@ -683,8 +693,8 @@ def alembic_import(
     if abc_nodes:
         node = abc_nodes[0]
         try:
-            info["start"] = cmds.getAttr(node + ".startFrame")
-            info["end"] = cmds.getAttr(node + ".endFrame")
+            info["start"] = round(float(cmds.getAttr(node + ".startFrame")), 3)
+            info["end"] = round(float(cmds.getAttr(node + ".endFrame")), 3)
         except Exception:
             pass
     return info
