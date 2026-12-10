@@ -2,6 +2,8 @@
 
 MCP server for LLM agents to inspect, plan, and edit Autodesk Maya scenes through structured tools.
 
+**Fork:** read `docs/FORK_NOTES.md` first - what this fork changes against upstream, facts verified in a live Maya/Redshift/Deadline session, traps, open points. Keep studio-specific details (server names, share paths, submitter names) out of this public repository.
+
 ## Install / run / test
 uv sync --frozen
 python -m maya_mcp_server -vv
