@@ -36,7 +36,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: ruff check (JSON report)
-        run: uvx ruff@0.17.1 check . --output-format=json --exit-zero > ruff-report.json
+        run: uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json
       - name: compare against the ruff error budget
         run: python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json
       - name: assets only grow guard
@@ -86,11 +86,11 @@ jobs:
         with:
           python-version: "3.x"
       - name: install (locked)
-        # D-112: uv sync --frozen installs the committed uv.lock, not a
-        # floating resolution. sync has no --system mode (uv#9399) — the
+        # D-112: uv sync --locked installs the committed uv.lock and fails if
+        # it is stale vs pyproject.toml. sync has no --system mode (uv#9399) — the
         # project env is .venv and commands run via `uv run`. Windows
         # first-check if sync misbehaves: UV_PROJECT_ENVIRONMENT.
-        run: uv sync --frozen
+        run: uv sync --locked
       - name: mypy execution gate
         # run_mypy_gate.py (issues #226 and #258): fails closed when mypy
         # crashes, when the report is empty or garbage, when a module drops
@@ -126,7 +126,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: install (locked)
-        run: uv sync --frozen
+        run: uv sync --locked
       - name: pytest
         run: uv run python -m pytest -q
 

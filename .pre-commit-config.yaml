@@ -19,7 +19,7 @@ repos:
         args: [--fix=lf]
       - id: debug-statements
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.1 # aligned with ci.yml (uvx ruff@0.17.1)
+    rev: v0.17.6 # aligned with ci.yml
     hooks:
       - id: ruff-check
         # Legacy budget-debt files (122 errors as of 2026-09-19): excluded so
