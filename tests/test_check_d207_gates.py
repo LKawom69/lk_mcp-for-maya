@@ -58,7 +58,8 @@ class TestLlmsTxtChecker:
     def test_every_annotated_tool_is_listed_with_a_correct_class(self):
         mod = _load("check_llms_txt")
         matrix = mod.annotation_matrix(REPO)
-        assert len(matrix) == 25, f"expected the 25-tool registry, got {len(matrix)}"
+        # 25 upstream tools + 12 fork tools (render jobs, Deadline, FX)
+        assert len(matrix) == 37, f"expected the 37-tool registry, got {len(matrix)}"
         text = (REPO / "llms.txt").read_text(encoding="utf-8")
         for name, hints in matrix.items():
             assert f"[{name}]" in text, f"{name} missing from llms.txt"

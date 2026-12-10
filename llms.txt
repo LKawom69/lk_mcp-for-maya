@@ -64,6 +64,24 @@
 - [scene_render_preview](#scene_render_preview): read-only - Single-frame playblast preview from a camera (clean, no HUD).
 - [scene_viewport_snapshot](#scene_viewport_snapshot): read-only - Capture the active viewport as an image (WYSIWYG).
 
+## Rendering (fork)
+
+- [deadline_submit](#deadline_submit): mutation, open-world - Submit the open scene to Deadline.
+- [deadline_workers](#deadline_workers): read-only, open-world - List Deadline Workers with state (Idle/Rendering/Offline/Stalled...), enabled flag, pools and groups.
+- [render_job_cancel](#render_job_cancel): mutation - Stop a running local render job (the whole renderer process tree).
+- [render_job_status](#render_job_status): read-only - Status of a local render job: running/finished/failed/cancelled, images written so far, progress (images / frames) and the log tail.
+- [scene_render_start](#scene_render_start): mutation - Start a local preview render in the background (Render.exe, own process).
+
+## FX (fork)
+
+- [fx_alembic_import](#fx_alembic_import): mutation - Import an Alembic (.abc) file (AbcImport).
+- [fx_mash_network](#fx_mash_network): mutation - Create a MASH network from source geometry (one undo step).
+- [fx_ncache_create](#fx_ncache_create): mutation - Simulate and write an nCache (mcx) for nParticle/nCloth/hair nodes, like nCache > Create New Cache.
+- [fx_ncache_delete](#fx_ncache_delete): mutation - Detach nCaches from nParticle/nCloth nodes so they simulate live again.
+- [fx_ncache_list](#fx_ncache_list): read-only - List cacheFile nodes with path, name, enabled flag and frame range.
+- [fx_nparticle_emitter](#fx_nparticle_emitter): mutation - Create an emitter with an nParticle object on a nucleus solver (one undo step).
+- [fx_vdb_import](#fx_vdb_import): mutation - Import an OpenVDB file or numbered sequence (EmberGen exports) as a Redshift volume (RedshiftVolumeShape), with a RedshiftVolume shader whose scattering/absorption/emission channels are mapped to the grids found (density, flames/temperature).
+
 ## Escapes (policy-disableable)
 
 - [execute_code](#execute_code): destructive - Execute arbitrary Python code in an active Maya session.

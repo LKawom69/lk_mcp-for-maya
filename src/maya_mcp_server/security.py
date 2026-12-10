@@ -17,6 +17,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -369,9 +370,13 @@ PATTERN_RULES: list[PatternRule] = [
         action="block",
         param_kinds=frozenset({"code"}),
     ),
+    # Bare Python eval( only. A method call such as mel.eval(...) or
+    # maya.mel.eval(...) is Maya's MEL bridge, an everyday tool, and was
+    # blocked by the old \beval pattern (fork fix #3). builtins.eval( stays
+    # blocked explicitly.
     PatternRule(
         "code-eval",
-        re.compile(r"\beval\s*\("),
+        re.compile(r"(?<![.\w])eval\s*\(|\bbuiltins\s*\.\s*eval\s*\("),
         "eval() usage",
         action="block",
         param_kinds=frozenset({"code"}),
@@ -410,7 +415,7 @@ PATTERN_RULES: list[PatternRule] = [
     ),
     PatternRule(
         "warn-eval",
-        re.compile(r"eval\s*\("),
+        re.compile(r"(?<![.\w])eval\s*\(|\bbuiltins\s*\.\s*eval\s*\("),
         "eval() usage",
         param_kinds=None,
     ),
@@ -989,3 +994,33 @@ class SecurityConfig:
     audit_enabled: bool = True
     audit_log_path: str | None = None
     pattern_exclusions: frozenset[tuple[str, str, str]] = frozenset()
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> SecurityConfig:
+        """Defaults overridden by MAYA_MCP_* variables (see settings.py)."""
+        from maya_mcp_server import settings as _s
+
+        allow = _s.env_list("MAYA_MCP_ALLOW_RULES", env)
+        known = {rule.rule_id for rule in PATTERN_RULES if rule.action == "block"}
+        unknown = sorted(set(allow) - known)
+        if unknown:
+            logger.warning("MAYA_MCP_ALLOW_RULES: unknown rule ids ignored: %s", unknown)
+        exclusions = frozenset(
+            (rule_id, tool, "code")
+            for rule_id in allow
+            if rule_id in known
+            for tool in ("execute_code", "write_module")
+        )
+        return cls(
+            max_code_size=_s.env_int("MAYA_MCP_MAX_CODE_SIZE", MAX_CODE_SIZE, env),
+            block_dangerous_patterns=_s.env_bool("MAYA_MCP_BLOCK_PATTERNS", True, env),
+            rate_limit_enabled=_s.env_bool("MAYA_MCP_RATE_LIMIT", True, env),
+            rate_limit_window=_s.env_float("MAYA_MCP_RATE_LIMIT_WINDOW", RATE_LIMIT_WINDOW, env),
+            rate_limit_read_max_calls=_s.env_int(
+                "MAYA_MCP_RATE_LIMIT_READ", RATE_LIMIT_READ_MAX_CALLS, env
+            ),
+            rate_limit_write_max_calls=_s.env_int(
+                "MAYA_MCP_RATE_LIMIT_WRITE", RATE_LIMIT_WRITE_MAX_CALLS, env
+            ),
+            pattern_exclusions=exclusions,
+        )

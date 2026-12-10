@@ -94,3 +94,6 @@ class CommandResponse:
 
     result: Any  # The result value (can be None)
     error: ErrorInfo | None  # Error info if command failed
+    # stdout/stderr written during this one execute call, when the caller
+    # asked for capture_output (fork: print() comes back with the result)
+    output: dict[str, str] | None = None

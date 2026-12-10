@@ -135,6 +135,21 @@ TOOL_ANNOTATIONS: dict[str, mt.ToolAnnotations] = {
     "asset_search": _READ_NET,
     # idempotent via same-name GRP_asset_<id> dedup (force=True opts out)
     "asset_import": _WRITE_NET_IDEMPOTENT,
+    # fork: render jobs, Deadline, FX
+    "render_job_status": _READ,
+    "deadline_workers": _READ_NET,
+    "fx_ncache_list": _READ,
+    "scene_render_start": _WRITE_SAFE,
+    "render_job_cancel": _WRITE_SAFE,
+    "fx_nparticle_emitter": _WRITE_SAFE,
+    "fx_ncache_create": _WRITE_SAFE,
+    "fx_vdb_import": _WRITE_SAFE,
+    "fx_mash_network": _WRITE_SAFE,
+    "fx_alembic_import": _WRITE_SAFE,
+    # leaves the machine: queues a job on the render farm
+    "deadline_submit": _WRITE_SAFE_NET,
+    # detaches caches only; files on disk are never deleted
+    "fx_ncache_delete": _WRITE_SAFE,
     # dangerous tools: arbitrary code execution / startup-file writes (3)
     "execute_code": _WRITE_DESTRUCTIVE,
     "write_module": _WRITE_DESTRUCTIVE,

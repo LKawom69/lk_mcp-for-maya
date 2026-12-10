@@ -109,6 +109,19 @@ class TestToolAnnotations:
         "scene_export",
         "scene_describe",
         "scene_nodes",
+        # fork
+        "scene_render_start",
+        "render_job_status",
+        "render_job_cancel",
+        "deadline_workers",
+        "deadline_submit",
+        "fx_nparticle_emitter",
+        "fx_ncache_create",
+        "fx_ncache_list",
+        "fx_ncache_delete",
+        "fx_vdb_import",
+        "fx_mash_network",
+        "fx_alembic_import",
     }
 
     def test_all_25_tools_covered(self):
@@ -128,7 +141,13 @@ class TestToolAnnotations:
             assert ann.read_only_hint is not None, name
             assert ann.destructive_hint is not None, name
             assert ann.idempotent_hint is not None, name
-            if name in ("asset_search", "asset_import", "scene_plan"):
+            if name in (
+                "asset_search",
+                "asset_import",
+                "scene_plan",
+                "deadline_workers",
+                "deadline_submit",
+            ):
                 assert ann.open_world_hint is True, name
             else:
                 assert ann.open_world_hint is False, name

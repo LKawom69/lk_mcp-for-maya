@@ -253,10 +253,95 @@ def get_session_info() -> str:
     )
 
 
-def execute(code: str, result_type: str = "NONE") -> str:
-    """Execute code and return result as JSON."""
+class _TeeWriter:
+    """Copies writes into a local list and on to the stream it replaced."""
+
+    def __init__(self, wrapped: Any, limit: int) -> None:
+        self._wrapped = wrapped
+        self._parts: list[str] = []
+        self._size = 0
+        self._limit = limit
+        self.truncated = False
+
+    def write(self, text: str) -> Any:
+        if text:
+            if self._size < self._limit:
+                room = self._limit - self._size
+                if len(text) > room:
+                    self.truncated = True
+                self._parts.append(text[:room])
+                self._size += min(len(text), room)
+            else:
+                self.truncated = True
+        if self._wrapped is not None:
+            return self._wrapped.write(text)
+        return len(text) if text else 0
+
+    def flush(self) -> None:
+        if self._wrapped is not None:
+            self._wrapped.flush()
+
+    def getvalue(self) -> str:
+        return "".join(self._parts)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wrapped, name)
+
+
+# Per-call capture cap for print() output returned with the result.
+_MAX_CALL_OUTPUT = 262_144
+
+
+def _json_fallback(obj: Any) -> Any:
+    """json.dumps default=: Maya API values (MVector, MMatrix...) and other
+    non-JSON types become lists where they iterate, else their repr."""
+    try:
+        if not isinstance(obj, (str, bytes, dict)) and hasattr(obj, "__iter__"):
+            return list(obj)
+    except Exception:
+        pass
+    return repr(obj)
+
+
+def _open_undo_chunk(name: str) -> bool:
+    try:
+        import maya.cmds as cmds
+
+        if not cmds.undoInfo(query=True, state=True):
+            return False
+        cmds.undoInfo(openChunk=True, chunkName=name)
+        return True
+    except Exception:
+        return False
+
+
+def _close_undo_chunk() -> None:
+    try:
+        import maya.cmds as cmds
+
+        cmds.undoInfo(closeChunk=True)
+    except Exception:
+        pass
+
+
+def execute(
+    code: str,
+    result_type: str = "NONE",
+    undo: bool = False,
+    capture_output: bool = False,
+    undo_name: str = "mcp_execute_code",
+) -> str:
+    """Execute code and return result as JSON.
+
+    undo: wrap the whole call in one undo chunk, so a single Ctrl+Z in Maya
+        (or cmds.undo()) reverts everything this call changed.
+    capture_output: return what the code printed under "output"
+        ({"stdout", "stderr", "truncated"}); still echoed to Maya's own
+        Script Editor and to the session-wide stream capture.
+    """
     result = None
     error = None
+    output = None
     # Dedicated exec namespace for result capture. NOT a security boundary:
     # __builtins__ is fully present and code runs with Maya's privileges —
     # the guards against slips live on the host side (pattern scan, rate
@@ -268,6 +353,14 @@ def execute(code: str, result_type: str = "NONE") -> str:
         if mod_name.startswith(("maya", "mcp", "_mcp")):
             context[mod_name] = sys.modules[mod_name]
     context[CAPTURE_VARIABLE] = None
+
+    tee_out = tee_err = None
+    prev_out, prev_err = sys.stdout, sys.stderr
+    if capture_output:
+        tee_out = _TeeWriter(prev_out, _MAX_CALL_OUTPUT)
+        tee_err = _TeeWriter(prev_err, _MAX_CALL_OUTPUT)
+        sys.stdout, sys.stderr = tee_out, tee_err
+    chunk_open = _open_undo_chunk(undo_name) if undo else False
     try:
         modified_code, was_modified = prepare_code_for_result_capture(code)
         if result_type != "NONE" and was_modified is False:
@@ -281,7 +374,13 @@ def execute(code: str, result_type: str = "NONE") -> str:
         if was_modified:
             result = context[CAPTURE_VARIABLE]
             if result_type == "JSON":
-                result = json.dumps(result)
+                result = json.dumps(result, default=_json_fallback)
+            elif result_type == "RAW" and not isinstance(result, (str, int, float, bool)):
+                if result is not None:
+                    try:
+                        json.dumps(result)
+                    except (TypeError, ValueError):
+                        result = repr(result)
 
     except Exception as e:
         error = {
@@ -289,7 +388,26 @@ def execute(code: str, result_type: str = "NONE") -> str:
             "message": str(e),
             "traceback": traceback.format_exc(),
         }
-    return json.dumps({"result": result, "error": error})
+    finally:
+        if chunk_open:
+            _close_undo_chunk()
+        if tee_out is not None and tee_err is not None:
+            # Only restore what we replaced - code that swapped the streams
+            # itself keeps its own choice.
+            if sys.stdout is tee_out:
+                sys.stdout = prev_out
+            if sys.stderr is tee_err:
+                sys.stderr = prev_err
+            output = {
+                "stdout": tee_out.getvalue(),
+                "stderr": tee_err.getvalue(),
+                "truncated": tee_out.truncated or tee_err.truncated,
+            }
+    payload: dict[str, Any] = {"result": result, "error": error}
+    if output is not None:
+        payload["output"] = output
+        payload["undo_chunk"] = chunk_open
+    return json.dumps(payload, default=_json_fallback)
 
 
 def start_command_port(port: int) -> str:
@@ -317,13 +435,23 @@ def dispatch_request(request: dict[str, Any], server: Any = None) -> dict[str, A
     try:
         # Dispatch to existing helper functions
         if method == "execute":
-            result_str = execute(params.get("code", ""), params.get("result_type", "NONE"))
+            result_str = execute(
+                params.get("code", ""),
+                params.get("result_type", "NONE"),
+                undo=bool(params.get("undo", False)),
+                capture_output=bool(params.get("capture_output", False)),
+                undo_name=str(params.get("undo_name", "mcp_execute_code")),
+            )
             result_obj = json.loads(result_str)
-            return {
+            response: dict[str, Any] = {
                 "id": req_id,
                 "result": result_obj.get("result"),
                 "error": result_obj.get("error"),
             }
+            if "output" in result_obj:
+                response["output"] = result_obj["output"]
+                response["undo_chunk"] = result_obj.get("undo_chunk", False)
+            return response
 
         elif method == "get_session_info":
             result_str = get_session_info()

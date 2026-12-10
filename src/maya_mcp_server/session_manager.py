@@ -8,8 +8,14 @@ import os
 import time
 from typing import Any
 
-from maya_mcp_server.client import BaseMayaClient, MayaClient, MayaConnectionError
+from maya_mcp_server.client import (
+    BaseMayaClient,
+    MayaClient,
+    MayaConnectionError,
+    forget_injections,
+)
 from maya_mcp_server.security import SessionLookupError
+from maya_mcp_server.settings import response_timeout
 from maya_mcp_server.types import (
     COMMUNICATION_PORT_MAX,
     COMMUNICATION_PORT_MIN,
@@ -21,9 +27,6 @@ from maya_mcp_server.utils import get_maya_listening_ports, is_loopback_host
 
 
 logger = logging.getLogger(__name__)
-
-# Config-port bootstrap timeout: bootstrap + Qt start can take a while
-_CONFIG_PORT_TIMEOUT = 60.0
 
 
 def _parse_port_filter(raw: str | None) -> set[int] | None:
@@ -113,10 +116,12 @@ class SessionManager:
         self._running = True
         logger.info(f"Starting session manager (client_type={self.client_type.value})")
 
-        # Do initial scan
-        await self._scan_for_sessions()
-
-        # Start background scanning task
+        # The first scan runs in the background (fork): a busy or hung Maya
+        # makes a probe wait up to MAYA_MCP_TIMEOUT per port, and awaiting it
+        # here kept the server from answering the MCP handshake - the client
+        # gave up with "Request timed out". Tool calls wait for this first
+        # scan instead (get_client).
+        self._initial_scan_done = asyncio.Event()
         self._scan_task = asyncio.create_task(self._background_scan())
 
     async def stop(self) -> None:
@@ -150,6 +155,14 @@ class SessionManager:
         consecutive_errors = 0
         max_backoff = 60.0
 
+        try:
+            await self._scan_for_sessions()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Initial session scan failed: {e}")
+        finally:
+            self._initial_scan_done.set()
         while self._running:
             try:
                 await asyncio.sleep(self.scan_interval)
@@ -227,6 +240,9 @@ class SessionManager:
                 self._failed_ports.pop(config_key, None)
                 # Store session by its communication port key
                 self._sessions[client.key] = client
+                # A newly found Maya never carries our helper modules,
+                # even when its port matches a session we knew before.
+                forget_injections(client.key)
                 # Track which config port created this session
                 self._config_to_session[config_key] = client.key
                 logger.info(
@@ -258,7 +274,7 @@ class SessionManager:
             MayaClient if successful, None otherwise
         """
         # Use longer timeout to support long-running operations
-        client = MayaClient(host, port, timeout=_CONFIG_PORT_TIMEOUT)
+        client = MayaClient(host, port, timeout=response_timeout())
 
         try:
             await client.connect()
@@ -317,11 +333,23 @@ class SessionManager:
 
             # Remove from stream capture tracking
             self._stream_capture_installed.discard(session_key)
+            # ...and from every helper-module injection set (fork fix #2)
+            forget_injections(session_key)
 
             try:
                 await client.disconnect()
             except Exception:
                 pass
+
+    async def wait_for_initial_scan(self, timeout: float = 90.0) -> None:
+        """Let the first tool call see the sessions the startup scan finds."""
+        event = getattr(self, "_initial_scan_done", None)
+        if event is None or event.is_set():
+            return
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Initial session scan still running after %ss", timeout)
 
     async def list_sessions(self) -> list[SessionInfo]:
         """
@@ -330,6 +358,7 @@ class SessionManager:
         Returns:
             List of key properties about each session
         """
+        await self.wait_for_initial_scan()
         results: list[SessionInfo] = []
 
         for key, client in list(self._sessions.items()):
@@ -372,6 +401,7 @@ class SessionManager:
 
         Stream capture is automatically installed on first access to each session.
         """
+        await self.wait_for_initial_scan()
         # Auto-select if only one session and no explicit host:port
         client: BaseMayaClient
         if session_key is None:
@@ -440,7 +470,7 @@ class SessionManager:
         if config_key in self._sessions:
             return self._sessions[config_key]
 
-        client = MayaClient(host, port, timeout=_CONFIG_PORT_TIMEOUT)
+        client = MayaClient(host, port, timeout=response_timeout())
         try:
             await client.connect()
             # bootstrap() returns a NEW client on the dedicated working
@@ -459,6 +489,7 @@ class SessionManager:
                 pass
 
         self._sessions[new_client.key] = new_client
+        forget_injections(new_client.key)
         self._config_to_session[config_key] = new_client.key
         self._failed_ports.pop(config_key, None)
         logger.info(f"Added session: {config_key} -> {new_client.key}")
