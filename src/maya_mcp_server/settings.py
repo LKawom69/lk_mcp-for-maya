@@ -18,6 +18,9 @@ effect on the next server start without a code change.
 | MAYA_MCP_ALLOW_RULES           | (none)  | comma list of block rule ids to switch off    |
 |                                |         | for execute_code/write_module, e.g. code-eval |
 | MAYA_MCP_UNDO_DEFAULT          | on      | execute_code wraps calls in one undo chunk    |
+| MAYA_MCP_LOG_FILE              | (none)  | also write the server log to this file        |
+|                                |         | (rotated at 2 MiB, 3 old files kept)          |
+| MAYA_MCP_LOG_LEVEL             | INFO    | level of that file: DEBUG, INFO, WARNING, ... |
 """
 
 from __future__ import annotations
@@ -98,3 +101,24 @@ def max_call_timeout(env: Mapping[str, str] | None = None) -> float:
 
 def undo_default(env: Mapping[str, str] | None = None) -> bool:
     return env_bool("MAYA_MCP_UNDO_DEFAULT", True, env)
+
+
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+def log_file(env: Mapping[str, str] | None = None) -> str | None:
+    """Path of the optional server log file (None: stderr only)."""
+    raw = _raw("MAYA_MCP_LOG_FILE", env)
+    return os.path.expandvars(os.path.expanduser(raw)) if raw else None
+
+
+def log_level(env: Mapping[str, str] | None = None) -> int:
+    """Level of the log file; INFO unless MAYA_MCP_LOG_LEVEL says otherwise."""
+    raw = _raw("MAYA_MCP_LOG_LEVEL", env)
+    if raw is None:
+        return logging.INFO
+    if raw.upper() not in _LOG_LEVELS:
+        logger.warning("Ignoring MAYA_MCP_LOG_LEVEL=%r: expected one of %s", raw, _LOG_LEVELS)
+        return logging.INFO
+    level: int = getattr(logging, raw.upper())
+    return level

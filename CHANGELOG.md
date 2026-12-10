@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in file log**: `MAYA_MCP_LOG_FILE` (or `--log-file`) also writes
+  the server log to a file, rotated at 2 MiB with 3 old files kept;
+  `MAYA_MCP_LOG_LEVEL` sets its level (default INFO). stderr keeps its
+  level. A failed session probe is now logged at INFO with its reason and
+  the cooldown before the next probe, so a slow rediscovery can be traced.
+  Evidence: `tests/test_fork_logging.py::TestSetupLogging::test_file_gets_info_while_stderr_stays_at_warning`,
+  `tests/test_fork_logging.py::TestProbeLogging::test_failed_probe_is_logged_at_info`.
+
 ## [0.8.1] - 2026-12-10
 
 First release of the fork LKawom69/lk_mcp-for-maya: connection stability,

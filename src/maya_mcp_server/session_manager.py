@@ -232,6 +232,10 @@ class SessionManager:
             # Deduplicate failed probes: retry only after the cooldown
             failed_at = self._failed_ports.get(config_key)
             if failed_at is not None and (now - failed_at) < self.failed_port_retry_after:
+                logger.debug(
+                    f"Port {config_key} failed {now - failed_at:.0f}s ago; next probe after "
+                    f"{self.failed_port_retry_after:.0f}s"
+                )
                 continue
 
             # Try to connect to this configuration port
@@ -250,6 +254,10 @@ class SessionManager:
                 )
             else:
                 self._failed_ports[config_key] = now
+                logger.info(
+                    f"No session on {config_key} yet; next probe in "
+                    f"{self.failed_port_retry_after:.0f}s (add_session connects at once)"
+                )
 
         # A port that stopped listening resets its failure record so a new
         # Maya instance on the same port is probed immediately
@@ -281,7 +289,10 @@ class SessionManager:
             new_client = await client.bootstrap(client_type=self.client_type.value)
             await client.disconnect()
             return new_client
-        except MayaConnectionError:
+        except MayaConnectionError as e:
+            # INFO, not DEBUG: this is the line that explains a slow
+            # rediscovery, and the opt-in file log records INFO by default
+            logger.info(f"Probe of {host}:{port} failed: {type(e).__name__}: {e}")
             # A port that answered the probe as definitively
             # non-Python (e.g. a MEL commandPort) goes on this session's
             # do-not-probe list - one log line per port per session, then the
@@ -299,7 +310,7 @@ class SessionManager:
                 pass
             return None
         except Exception as e:
-            logger.debug(f"Error probing {host}:{port}: {e}")
+            logger.info(f"Probe of {host}:{port} failed: {type(e).__name__}: {e}")
             try:
                 await client.disconnect()
             except Exception:
