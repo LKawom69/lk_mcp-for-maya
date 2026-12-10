@@ -36,7 +36,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: ruff check (JSON report)
-        run: uvx ruff@0.17.1 check . --output-format=json --exit-zero > ruff-report.json
+        run: uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json
       - name: compare against the ruff error budget
         run: python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json
       - name: assets only grow guard

@@ -11,7 +11,7 @@ uv run pre-commit run --all-files    # hook sweep — CI's lint fallback. doc-cl
                                      # doc-claims --all-files` exits 1 with `SRE module mismatch` at
                                      # python 3.11.9 against the uv 3.13 venv; `uv run` of it exits 0
 python -m pytest tests/ -q         # fake-Maya test layer (contract tests against the maya.cmds fake)
-uvx ruff@0.17.1 check . --output-format=json --exit-zero > ruff-report.json          # lint pass 1: report only, red findings must not fail the shell
+uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json          # lint pass 1: report only, red findings must not fail the shell
 python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json   # lint pass 2: per-rule budget that only goes down
 uv run python .github/scripts/run_mypy_gate.py   # type-check gate: runs unfiltered strict mypy, verifies the report shape and the checked src/ scope; red on a crash, an empty/garbage report, a module dropping out of scope, a weakened strict config, or any type error
 python -m maya_mcp_server -vv      # run with DEBUG logs (-v=INFO, -vv=DEBUG)

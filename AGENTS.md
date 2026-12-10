@@ -6,7 +6,7 @@ MCP server for LLM agents to inspect, plan, and edit Autodesk Maya scenes throug
 uv sync --frozen
 python -m maya_mcp_server -vv
 uv run python -m pytest tests/ -q          # fake Maya test layer
-uvx ruff@0.17.1 check . --output-format=json --exit-zero > ruff-report.json          # lint report: red findings must not fail the shell
+uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json          # lint report: red findings must not fail the shell
 python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json   # lint gate: per-rule budget that only goes down
 uv run python .github/scripts/run_mypy_gate.py   # type-check gate: runs unfiltered strict mypy and fails closed on a crash, an empty/garbage report, a module dropping out of src/, a weakened strict config, or any type error
 uv run pre-commit run --all-files          # hook sweep (the why is in CONTRIBUTING's dev setup)
