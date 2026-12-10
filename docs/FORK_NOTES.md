@@ -1,0 +1,150 @@
+# Fork notes (LKawom69/lk_mcp-for-maya)
+
+What this fork changes against upstream `Xxx91n/mcp-for-maya`, what was
+verified against a live session, and the traps met on the way. Read this
+before changing the fork; it replaces the chat history the work came from.
+
+Verified environment: Windows, Maya 2023, Redshift 3.5.14, Deadline 10,
+server started by Claude Desktop as a `uv tool` (stdio).
+
+## Install and update
+
+```
+uv tool install --force --reinstall "git+https://github.com/LKawom69/lk_mcp-for-maya"
+uv tool list --show-version-specifiers   # shows [required: git+https://...]
+```
+
+- Quit Claude Desktop completely first (tray icon). A running server holds
+  `%APPDATA%\uv\tools\mcp-for-maya\Scripts`, and the install fails with
+  `Access is denied (os error 5)`. Leftover processes:
+  `Get-Process | Where-Object { $_.Path -like "*uv\tools\mcp-for-maya*" } | Stop-Process -Force`
+- `--reinstall` is needed because the version number (0.8.0) does not change.
+- The package installs two identical entry points, `mcp-for-maya` and
+  `maya-mcp-server` (both `maya_mcp_server.__main__:main`).
+- Maya needs nothing: the helper is re-bootstrapped when its source SHA changes.
+
+## Fixes against upstream
+
+| Problem | Fix | Where |
+|---|---|---|
+| After a timeout or cancelled request, every later call read the previous call's late answer (native port) or failed on an id mismatch forever (Qt channel) | Drop the connection on timeout, cancellation, short read or foreign id; reconnect lazily on the next call | `client.py` `_reset_stream` / `_ensure_connected` |
+| `ModuleNotFoundError: _mcp_scene` after a Maya restart: injected-module sets (key `_default`) outlived the Maya process | Sets registered and cleared when a session is pruned or (re)found; a missing `_mcp_*` module is re-injected once and the call retried | `client.py` `register_injection_set`, `forget_injections`, `exec_module_code` |
+| Rule `code-eval` blocked `mel.eval(...)` | Pattern only matches bare `eval(` and `builtins.eval(` | `security.py` |
+| Server never answered the MCP handshake while Maya was busy or hung (startup scan awaited, up to the timeout per port) -> "Request timed out" in Claude Desktop | First scan runs in the background; tool calls and `list_sessions` wait for it | `session_manager.py` `wait_for_initial_scan` |
+
+## execute_code
+
+- One undo chunk per call (`undo`, default from `MAYA_MCP_UNDO_DEFAULT`, on).
+  Verified: cube + sphere + move gone with one `cmds.undo()`.
+- `print()` output comes back: `{"result", "stdout", "stderr", "truncated"}`
+  when something was printed, the plain result otherwise. On error the
+  printed output is appended to the error text.
+- `timeout` per call, capped by `MAYA_MCP_MAX_TIMEOUT`. On timeout the
+  connection is reset; Maya keeps working and the next call waits behind it.
+- Non-JSON values (`MVector`, `MMatrix`, ...) become lists or `repr`.
+
+## Limits via environment (`settings.py`)
+
+Set in the `env` block of the server entry in `claude_desktop_config.json`.
+
+| Variable | Default |
+|---|---|
+| `MAYA_MCP_TIMEOUT` | 60 s per Maya answer |
+| `MAYA_MCP_MAX_TIMEOUT` | 3600 s cap for per-call timeouts |
+| `MAYA_MCP_MAX_CODE_SIZE` | 1 MiB |
+| `MAYA_MCP_RATE_LIMIT` | on |
+| `MAYA_MCP_RATE_LIMIT_WINDOW` / `_READ` / `_WRITE` | 60 s / 100 / 20 |
+| `MAYA_MCP_BLOCK_PATTERNS` | on (off: block rules only warn) |
+| `MAYA_MCP_ALLOW_RULES` | comma list of block rule ids to switch off for `execute_code`/`write_module` |
+| `MAYA_MCP_UNDO_DEFAULT` | on |
+| `MAYA_MCP_RENDER_EXE` | path to Render.exe if not next to `MAYA_LOCATION` |
+| `MAYA_MCP_RENDER_DIR` | job folder (default: user cache dir) |
+| `MAYA_MCP_RENDER_PARALLEL` | 1 local render job at a time |
+| `MAYA_MCP_DEADLINE_COMMAND` | path to `deadlinecommand.exe` |
+| `MAYA_MCP_DEADLINE_TEMPLATE` | JSON `{"job_info": {...}, "plugin_info": {...}}` with studio defaults |
+
+## New tools (12)
+
+Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
+`render_jobs.py` (processes, Deadline), registration in `fork_tools.py`.
+
+- `scene_render_start`, `render_job_status`, `render_job_cancel` - preview
+  render of a scene copy (exportAll) with Render.exe in its own process,
+  below-normal priority. Settings are applied to the live scene, exported and
+  restored in a `finally`; the unsaved-changes flag is restored. Images are
+  named after the scene; PNG by default.
+- `deadline_workers`, `deadline_submit` - opt-in only. Worker check before
+  submitting (Idle/Rendering/StartingJob, enabled, pool/group match).
+  Job/plugin info follow the stock Deadline Maya submitter plus common studio
+  extras (Department, SecondaryPool, pre/post job+task scripts, GPU options,
+  RenderLayer, Camera, SkipExistingFrames). `dry_run=True` shows both files.
+  Warns when the scene or output folder is on a local drive (Windows
+  `GetDriveTypeW`).
+- `fx_nparticle_emitter`, `fx_ncache_create`, `fx_ncache_list`,
+  `fx_ncache_delete` (detaches only, files always kept), `fx_vdb_import`,
+  `fx_mash_network`, `fx_alembic_import`.
+
+## Facts read from the live session (do not guess these again)
+
+- `redshiftOptions.imageFormat` is a **long**, not an enum. Verified by
+  render: `0` = iff, `2` = png. `1` exr, `3` tga, `4` jpg, `5` tif follow the
+  menu order and are **not** verified yet.
+- `RedshiftVolumeShape`: `fileName`, `useFrameExtension`, `frameExtension`,
+  `frameOffset`, `velocityGridX/Y/Z`, `velocityScale`, `gridNames`,
+  `computedFileNamePattern` (e.g. `name_####.vdb`).
+- `RedshiftVolume` shader (3.5): grids are chosen by **`density_name`**
+  (drives scatter and absorption) and **`emission_name`**; also
+  `scatter_color_name`, `absorption_color_name`, `emission_color_name`,
+  `emission_mode` (0 multiply with ramp, 1 multiply with temperature,
+  2 replace), `blackbody_temperature`. There are no `*Channel` attributes.
+  The shader connects to `shadingEngine.volumeShader` via `outColor`.
+- EmberGen VDB exports carry the grids `density` and `flames`.
+- MASH `Distribute.arrangement`: Linear=1, Radial=2, Spherical=3, Mesh=4,
+  inPositionPP=5, Grid=6, Initial State=7, Paint Effects=8, Volume=9. Grid
+  ignores `pointCount`; it uses `gridx/gridy/gridz`.
+- `doCreateNclothCache 5 {...}` with the 16-argument list in
+  `fork_module.ncache_create` works in Maya 2023 (24 frames, one mcx per
+  frame + xml).
+- `deadlinecommand -GetSlaveNames` then `-GetSlave name1,name2,...` gives
+  key=value blocks; some Workers repeat inner keys and some names appear
+  twice - parse blocks by their first key and de-duplicate by name.
+
+## Traps
+
+- Claude Desktop starts MCP servers **without** most of the user's
+  environment: `DEADLINE_PATH` is missing. The code falls back to
+  `C:\Program Files\Thinkbox\Deadline10\bin`.
+- With a Deadline Remote Connection Server there is no `NetworkRoot`; the
+  repository is not a folder on the client, but `deadlinecommand` works.
+- The pattern scanner is not a sandbox; do not route around it from a
+  session (e.g. `getattr(mel, "eval")`) - fix the rule instead.
+- Studio-specific details (server names, share paths, submitter names,
+  addresses) do not belong in this public repository. Forks share one object
+  store on GitHub: a pushed commit stays reachable by SHA even after the fork
+  is deleted; only GitHub Support can purge it.
+
+## Tests and gates
+
+```
+uv run python -m pytest tests/ -q          # 1656 pass; one test fails only as root
+uv run mypy src                            # strict, must be clean
+uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json
+python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json
+python .github/scripts/check_llms_txt.py --write   # after any tool docstring change
+python .github/scripts/check_tdqs_disclosure.py
+```
+
+New tests: `tests/test_fork_stability.py` (desync peer for both channels,
+re-injection, helper undo/print), `tests/test_fork_render.py` (render jobs
+with a fake renderer, Deadline parsing and `dry_run`, env limits,
+render snapshot against `maya_stub`). Tool-count tests expect 37 tools.
+
+## Open points
+
+- TDQS disclosure elements for the 12 new tools (exempted until 0.9.0 in
+  `.github/tdqs-elements.yaml`).
+- Verify Redshift `imageFormat` values 1, 3, 4, 5 with a render.
+- A real `deadline_submit` (only `dry_run` was run live).
+- `fx_alembic_import` with `connect=`, `fx_nparticle_emitter` with a
+  surface emitter, `fx_vdb_import` with a velocity grid.
+- `fx_ncache_create` is not an undo step (it writes files); document or wrap.
