@@ -31,6 +31,7 @@ uv tool list --show-version-specifiers   # shows [required: git+https://...]
 | `ModuleNotFoundError: _mcp_scene` after a Maya restart: injected-module sets (key `_default`) outlived the Maya process | Sets registered and cleared when a session is pruned or (re)found; a missing `_mcp_*` module is re-injected once and the call retried | `client.py` `register_injection_set`, `forget_injections`, `exec_module_code` |
 | Rule `code-eval` blocked `mel.eval(...)` | Pattern only matches bare `eval(` and `builtins.eval(` | `security.py` |
 | Server never answered the MCP handshake while Maya was busy or hung (startup scan awaited, up to the timeout per port) -> "Request timed out" in Claude Desktop | First scan runs in the background; tool calls and `list_sessions` wait for it | `session_manager.py` `wait_for_initial_scan` |
+| Fallback working commandPort (headless, no Qt loop) opened as `":{port}"`, i.e. on all interfaces, against the threat model | Open and close it as `"127.0.0.1:{port}"`; setup guide snippets use the same name (PR #4) | `maya_mcp_helper.py` `start_command_port`, `client.py` `disconnect`, `connection_guide.py` |
 
 ## execute_code
 
@@ -135,6 +136,18 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   key=value blocks; some Workers repeat inner keys and some names appear
   twice - parse blocks by their first key and de-duplicate by name.
 
+- Connection channels (verified in Maya 2023 GUI): the command port
+  (default 7001) is used only to find the session and bootstrap the helper.
+  The working channel is the Qt server (localhost, port 50000-60000 chosen
+  per bootstrap). Closing 7001 after the session is found does not affect
+  the session. Maya treats `":7001"` and `"127.0.0.1:7001"` as two different
+  ports, so close a port under the name it was opened with.
+- `maya_mcp.stop_qt_server()` called inside Maya cuts the session: the
+  next call fails with `Connection closed by Qt server`, the session is
+  pruned, and the scanner finds Maya again once 7001 is open. A new Qt port
+  is chosen then. A user-side on/off switch can use exactly this (close 7001
+  plus `stop_qt_server()` = off; open 7001 = on).
+
 ## Traps
 
 - Claude Desktop starts MCP servers **without** most of the user's
@@ -159,6 +172,14 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   addresses) do not belong in this public repository. Forks share one object
   store on GitHub: a pushed commit stays reachable by SHA even after the fork
   is deleted; only GitHub Support can purge it.
+
+- The server logs only to stderr, and only WARNING and above unless it is
+  started with `-v`/`-vv`. Discovery and probe results (`Discovered Maya
+  session`, failed probes) are INFO/DEBUG, so a default install leaves no
+  trace of them. Claude Desktop installed from the website is an MSIX
+  package on Windows; its data lives under
+  `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude`, and no
+  `logs` folder with an MCP server log was found there.
 
 ## Tests and gates
 
@@ -185,3 +206,11 @@ nCache undo). Tool-count tests expect 38 tools.
   enable the velocity export). Then read which form Redshift wants in
   `velocityGridX/Y/Z` (the code puts the one vector grid name in all three).
 - Keep local render job state on disk so a server restart does not lose it.
+- Slow rediscovery: after the Qt server is stopped and 7001 is opened again,
+  the scanner (interval 10 s) found the session only after about 1.5-2
+  minutes; after a Claude Desktop restart it also did not find an
+  already-open 7001 within ~40 s. `add_session(port=7001)` connects at once
+  every time. Suspected: the first probe after the port reappears fails and
+  `failed_port_retry_after` (60 s) holds the next try back; unconfirmed,
+  because there is no log (see Traps). Next step: an opt-in file log
+  (env var or CLI flag) at DEBUG, then reproduce and fix the cause.
