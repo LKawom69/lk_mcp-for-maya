@@ -569,3 +569,16 @@ class TestDeadlineSubmit:
             await run(dry_run=True, gpu_devices="0", concurrent_tasks=2)
         with pytest.raises(InputValidationError):
             await run(dry_run=True, gpu_devices="0", gpus_per_task=1)
+
+
+class TestLocalPath:
+    def test_unc_is_shared(self):
+        assert rj.is_local_path("//fileserver/share/x.mb") is False
+        assert rj.is_local_path("\\\\fileserver\\share\\x.mb") is False
+
+    def test_relative_is_unknown(self):
+        assert rj.is_local_path("scenes/x.mb") is None
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="drive type is real on Windows")
+    def test_drive_letter_unknown_off_windows(self):
+        assert rj.is_local_path("D:/work/x.mb") is None

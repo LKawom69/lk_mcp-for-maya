@@ -295,6 +295,32 @@ def build_render_command(
 # Deadline
 # ---------------------------------------------------------------------------
 
+_DRIVE_REMOTE = 4
+
+
+def is_local_path(path: str) -> bool | None:
+    """True when Render Workers cannot read this path (a local drive).
+
+    UNC paths (//server/share) are shared. A drive letter is asked of
+    Windows (GetDriveTypeW: 4 = network drive); elsewhere the answer is
+    None (unknown) - the server runs on the artist's Windows machine, the
+    same one Maya runs on.
+    """
+    norm = path.replace("\\", "/")
+    if norm.startswith("//"):
+        return False
+    match = re.match(r"^([A-Za-z]):/", norm)
+    if not match:
+        return None
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    kernel32 = getattr(ctypes, "windll").kernel32
+    drive_type = int(kernel32.GetDriveTypeW(f"{match.group(1)}:\\"))
+    return drive_type != _DRIVE_REMOTE
+
+
 AVAILABLE_STATES = frozenset({"idle", "rendering", "startingjob"})
 
 

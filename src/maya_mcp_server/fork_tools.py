@@ -382,11 +382,17 @@ def register_fork_tools(mcp: Any) -> None:
                 "save in Maya or call again with save_scene=True"
             )
         warnings: list[str] = []
-        if not attach_scene and re.match(r"^[cC]:[\\/]", scene):
+        local = rj.is_local_path(scene)
+        if local is None:
+            local = bool(re.match(r"^[cC]:[\\/]", scene))
+        if local and not attach_scene:
             warnings.append(
                 f"scene {scene} is on a local drive; Workers cannot read it - "
-                "use attach_scene=True or save under P:/projects"
+                "use attach_scene=True or save under a network path (a mapped project drive)"
             )
+        out_dir_local = rj.is_local_path(str(output_dir or info.get("images_dir") or ""))
+        if out_dir_local:
+            warnings.append("output folder is on a local drive; Workers cannot write there")
         exe = await _deadline_exe(session_key)
         try:
             workers = rj.filter_workers(await rj.deadline_workers(exe), pool, group)
