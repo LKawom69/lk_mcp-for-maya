@@ -34,9 +34,9 @@ _fork_injected: set[str] = set()
 
 _jobs: rj.RenderJobManager | None = None
 
-# redshiftOptions.imageFormat (a long, not an enum). 0 = iff and 2 = png were
-# checked with real renders (Redshift 3.5.14, Maya 2023); the rest follow
-# the order of Redshift's Image Format menu.
+# redshiftOptions.imageFormat (a long, not an enum). Every value was checked
+# with a real render (Redshift 3.5.14, Maya 2023): 0 iff, 2 png, 3 tga,
+# 4 jpg, 5 tif locally; 1 exr on Deadline.
 _RS_IMAGE_FORMATS = {"iff": 0, "exr": 1, "png": 2, "tga": 3, "jpg": 4, "tif": 5}
 
 # defaultRenderGlobals.currentRenderer -> name in the Deadline Maya submitter
@@ -281,17 +281,29 @@ def register_fork_tools(mcp: Any) -> None:
     async def deadline_workers(
         pool: str | None = None,
         group: str | None = None,
+        name: str | None = None,
+        raw: bool = False,
         session_key: str | None = None,
     ) -> str:
         """List Deadline Workers with state (Idle/Rendering/Offline/Stalled...),
-        enabled flag, pools and groups. Read-only; use before deadline_submit
-        or when the user asks whether the farm is up."""
+        enabled flag, pools, groups and the job each one is on. Read-only;
+        use before deadline_submit or when the user asks whether the farm
+        is up.
+
+        Args:
+            pool/group: only Workers assigned to this pool/group.
+            name: only Workers whose name contains this text.
+            raw: add every key Deadline printed for each Worker (for
+                checking field names; combine with name to keep it short).
+        """
         exe = await _deadline_exe(session_key)
         try:
-            workers = await rj.deadline_workers(exe)
+            workers = await rj.deadline_workers(exe, raw=raw)
         except RuntimeError as exc:
             raise MayaExecutionError(str(exc)) from exc
         matching = rj.filter_workers(workers, pool, group)
+        if name:
+            matching = [w for w in matching if name.lower() in str(w["name"]).lower()]
         return json.dumps(
             {
                 "workers": matching,
@@ -395,12 +407,16 @@ def register_fork_tools(mcp: Any) -> None:
         scene = str(info.get("scene_path") or "")
         if not scene:
             raise MayaExecutionError("the scene has never been saved; Deadline needs a file")
+        unsaved = (
+            "the scene has unsaved changes that Deadline would not see; "
+            "save in Maya or call again with save_scene=True"
+        )
         if info.get("scene_modified") and not dry_run:
-            raise MayaExecutionError(
-                "the scene has unsaved changes that Deadline would not see; "
-                "save in Maya or call again with save_scene=True"
-            )
+            raise MayaExecutionError(unsaved)
         warnings: list[str] = []
+        if info.get("scene_modified") and not save_scene:
+            # dry_run must show what the real submit would refuse
+            warnings.append(unsaved + " - a real submit refuses until then")
         local = rj.is_local_path(scene)
         if local is None:
             local = bool(re.match(r"^[cC]:[\\/]", scene))
@@ -546,6 +562,29 @@ def register_fork_tools(mcp: Any) -> None:
             indent=2,
         )
 
+    @mcp.tool(annotations=TOOL_ANNOTATIONS["deadline_job_status"])  # type: ignore[untyped-decorator]
+    async def deadline_job_status(
+        job_id: str,
+        raw: bool = False,
+        session_key: str | None = None,
+    ) -> str:
+        """Status of a Deadline job (deadlinecommand -GetJob): status, task
+        counts (completed/rendering/queued/failed...), progress, errors and
+        output folders. Read-only. job_id is the id deadline_submit
+        returned. render_job_status is for local preview renders only.
+
+        Args:
+            raw: add every key Deadline printed for the job.
+        """
+        exe = await _deadline_exe(session_key)
+        try:
+            summary = await rj.deadline_job(exe, job_id.strip(), raw=raw)
+        except ValueError as exc:
+            raise InputValidationError(str(exc)) from exc
+        except RuntimeError as exc:
+            raise MayaExecutionError(str(exc)) from exc
+        return json.dumps(summary, indent=2)
+
     # --------------------------------------------------------------------- FX
 
     @mcp.tool(annotations=TOOL_ANNOTATIONS["fx_nparticle_emitter"])  # type: ignore[untyped-decorator]
@@ -592,7 +631,10 @@ def register_fork_tools(mcp: Any) -> None:
         """Simulate and write an nCache (mcx) for nParticle/nCloth/hair nodes,
         like nCache > Create New Cache. Blocks Maya while simulating; the
         default timeout is 1800 s (MAYA_MCP_MAX_TIMEOUT caps it).
-        directory: default is the project's cache/nCache folder."""
+        directory: default is the project's cache/nCache folder.
+
+        One undo step: undo detaches the new cache nodes again. The written
+        cache files always stay on disk."""
         if not nodes:
             raise InputValidationError("nodes must name at least one nParticle/nCloth")
         result = await _call(
@@ -606,6 +648,9 @@ def register_fork_tools(mcp: Any) -> None:
             name=name,
             replace=replace,
             timeout=_timeout(timeout, 1800.0),
+            # without a chunk Maya records the cache and the selection reset
+            # as separate steps: the first Ctrl+Z seemed to do nothing
+            undo=True,
         )
         return json.dumps(result, indent=2)
 

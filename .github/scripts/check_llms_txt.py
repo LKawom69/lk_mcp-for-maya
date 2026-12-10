@@ -108,6 +108,7 @@ _SEC = {
     "render_job_cancel": "Rendering (fork)",
     "deadline_workers": "Rendering (fork)",
     "deadline_submit": "Rendering (fork)",
+    "deadline_job_status": "Rendering (fork)",
     "fx_nparticle_emitter": "FX (fork)",
     "fx_ncache_create": "FX (fork)",
     "fx_ncache_list": "FX (fork)",

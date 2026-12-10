@@ -115,6 +115,7 @@ class TestToolAnnotations:
         "render_job_cancel",
         "deadline_workers",
         "deadline_submit",
+        "deadline_job_status",
         "fx_nparticle_emitter",
         "fx_ncache_create",
         "fx_ncache_list",
@@ -147,6 +148,7 @@ class TestToolAnnotations:
                 "scene_plan",
                 "deadline_workers",
                 "deadline_submit",
+                "deadline_job_status",
             ):
                 assert ann.open_world_hint is True, name
             else:

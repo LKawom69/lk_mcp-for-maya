@@ -111,6 +111,14 @@ class TestRenderJobs:
         await _wait_terminal(job)
         assert [Path(p).name for p in job.summary()["images"]] == ["img.0005.png"]
 
+    def test_log_lines_zero_means_no_log(self, tmp_path):
+        log = tmp_path / "render.log"
+        log.write_text("a\nb\nc\n")
+        job = rj.RenderJob("j", ["x"], tmp_path, log, [1.0])
+        assert job.log_tail(0) == []
+        assert job.log_tail(2) == ["b", "c"]
+        assert job.summary(log_lines=0)["log_tail"] == []
+
     def test_frame_list(self):
         assert rj.frame_list(1, 5, 2) == [1, 3, 5]
         with pytest.raises(ValueError):
@@ -126,12 +134,12 @@ class TestRenderJobs:
 
     def test_command_shape(self, tmp_path):
         cmd = rj.build_render_command(
-            "R", "s.mb", tmp_path, "redshift", "cam", 10, 12, 1, "N:/proj/", ["-gpu", "0"]
+            "R", "s.mb", tmp_path, "redshift", "cam", 10, 12, 1, "P:/projects/", ["-gpu", "0"]
         )
         assert cmd[:3] == ["R", "-r", "redshift"]
         assert cmd[-1] == "s.mb"
         assert cmd[cmd.index("-cam") + 1] == "cam"
-        assert cmd[cmd.index("-proj") + 1] == "N:/proj/"
+        assert cmd[cmd.index("-proj") + 1] == "P:/projects/"
 
     def test_render_exe_override(self, tmp_path, monkeypatch):
         exe = tmp_path / "Render.exe"
@@ -182,10 +190,10 @@ class TestDeadline:
         assert [b["SlaveName"] for b in blocks] == ["RN-001", "RN-002", "RN-003"]
 
     def test_repeated_inner_key_does_not_split_a_worker(self):
-        text = "HostName=Nemo\nSlaveName=Nemo\nSlaveState=Stalled\nPools=a\nPools=b\n"
+        text = "HostName=RN-004\nSlaveName=RN-004\nSlaveState=Stalled\nPools=a\nPools=b\n"
         text += "HostName=X\nSlaveName=X\nSlaveState=Idle\n"
         blocks = rj.parse_key_values(text)
-        assert [b["SlaveName"] for b in blocks] == ["Nemo", "X"]
+        assert [b["SlaveName"] for b in blocks] == ["RN-004", "X"]
         assert blocks[0]["Pools"] == "a"
 
     def test_availability(self):
@@ -249,6 +257,71 @@ class TestDeadline:
         with pytest.raises(ValueError):
             rj.load_deadline_template(str(tmp_path / "missing.json"))
         assert rj.load_deadline_template("") == {"job_info": {}, "plugin_info": {}}
+
+    def test_blank_line_inside_a_block_does_not_split_it(self):
+        # Deadline's documented -GetSlave output (keys in alphabetical
+        # order) has a blank line between the CurrentTask* and Slave* keys
+        text = (
+            "AWSInfo=\nCurrentJobId=65a1b2c3d4e5f6a7b8c9d0e1\n"
+            "CurrentJobName=shot010_v003.mb lighting\nCurrentTaskStatus=Rendering\n\n"
+            "SlaveName=RN-010\nSlaveState=Rendering\nPools=redshift\nGroups=gpu\n"
+            "AWSInfo=\nCurrentJobId=\nCurrentJobName=\n\n"
+            "SlaveName=RN-011\nSlaveState=Idle\nPools=redshift\nGroups=gpu\n"
+        )
+        workers = [rj.summarize_worker(b) for b in rj.parse_key_values(text)]
+        assert [w["name"] for w in workers] == ["RN-010", "RN-011"]
+        assert workers[0]["current_job"] == "shot010_v003.mb lighting"
+        assert workers[0]["current_job_id"] == "65a1b2c3d4e5f6a7b8c9d0e1"
+        assert workers[1]["current_job"] == ""
+
+    def test_named_group_excludes_workers_without_groups(self):
+        workers = [rj.summarize_worker(b) for b in rj.parse_key_values(GET_SLAVE)]
+        # RN-003 has no groups: it cannot take jobs of group "gpu"
+        assert [w["name"] for w in rj.filter_workers(workers, None, "gpu")] == [
+            "RN-001",
+            "RN-002",
+        ]
+        assert len(rj.filter_workers(workers, None, "none")) == 3
+        nameless = {"name": "Deadline", "pools": [], "groups": [], "available": False}
+        assert rj.filter_workers([nameless], "redshift", None) == []
+        assert rj.filter_workers([nameless], None, None) == [nameless]
+
+    def test_job_summary(self):
+        info = {
+            "JobId": "65a1b2c3d4e5f6a7b8c9d0e1",
+            "Name": "shot010_v003.mb lighting",
+            "Status": "Active",
+            "Frames": "0-2",
+            "TaskCount": "3",
+            "CompletedChunks": "2",
+            "RenderingChunks": "1",
+            "QueuedChunks": "0",
+            "FailedChunks": "0",
+            "OutputDirectory0": "P:/projects/test/images",
+        }
+        s = rj.summarize_job(info)
+        assert s["status"] == "Active" and s["name"] == "shot010_v003.mb lighting"
+        assert s["tasks"]["tasks"] == 3 and s["tasks"]["completed"] == 2
+        assert s["tasks"]["pending"] is None
+        assert s["progress"] == pytest.approx(0.667)
+        assert s["output_dirs"] == ["P:/projects/test/images"]
+        assert rj.summarize_job({})["status"] == "Unknown"
+
+    async def test_job_status_rejects_bad_ids(self):
+        with pytest.raises(ValueError):
+            await rj.deadline_job("deadlinecommand", "abc; rm -rf /")
+
+    async def test_job_status_via_fake_deadlinecommand(self, tmp_path, monkeypatch):
+        seen: list[list[str]] = []
+
+        async def fake_run(exe, args, timeout=60.0):
+            seen.append(list(args))
+            return "JobId=65a1b2c3d4e5f6a7b8c9d0e1\nStatus=Completed\nTaskCount=3\n"
+
+        monkeypatch.setattr(rj, "run_deadlinecommand", fake_run)
+        out = await rj.deadline_job("dc", "65a1b2c3d4e5f6a7b8c9d0e1", raw=True)
+        assert seen == [["-GetJob", "65a1b2c3d4e5f6a7b8c9d0e1"]]
+        assert out["status"] == "Completed" and out["raw"]["TaskCount"] == "3"
 
     async def test_workers_via_fake_deadlinecommand(self, tmp_path):
         script = tmp_path / "dc.py"
@@ -552,6 +625,22 @@ class TestDeadlineSubmit:
         assert "Plugin=MayaBatch" in job_file.read_text()
         assert len(submitted[0]) == 2  # scene not attached
 
+    async def test_dry_run_warns_about_unsaved_changes(self, submit_tool, monkeypatch):
+        from maya_mcp_server import fork_tools
+        from maya_mcp_server.client import MayaExecutionError
+
+        run, _, submitted = submit_tool
+
+        async def dirty_call(session_key, fn, *args, **kwargs):
+            return dict(_SCENE_INFO, scene_modified=True)
+
+        monkeypatch.setattr(fork_tools, "_call", dirty_call)
+        out = await run(dry_run=True, pool="redshift")
+        assert any("unsaved changes" in w for w in out["warnings"])
+        with pytest.raises(MayaExecutionError, match="unsaved changes"):
+            await run(pool="redshift")
+        assert submitted == []
+
     async def test_refuses_without_available_worker(self, submit_tool):
         from maya_mcp_server.client import MayaExecutionError
 
@@ -569,6 +658,26 @@ class TestDeadlineSubmit:
             await run(dry_run=True, gpu_devices="0", concurrent_tasks=2)
         with pytest.raises(InputValidationError):
             await run(dry_run=True, gpu_devices="0", gpus_per_task=1)
+
+
+class TestFxUndo:
+    async def test_ncache_create_is_one_undo_step(self, monkeypatch):
+        from fastmcp import FastMCP
+
+        from maya_mcp_server import fork_tools
+
+        calls: list[tuple] = []
+
+        async def fake_call(session_key, fn, *args, **kwargs):
+            calls.append((fn, kwargs))
+            return {"cache_nodes": ["c1"]}
+
+        monkeypatch.setattr(fork_tools, "_call", fake_call)
+        mcp = FastMCP("t")
+        fork_tools.register_fork_tools(mcp)
+        tool = await mcp.get_tool("fx_ncache_create")
+        await getattr(tool, "fn", tool)(nodes=["nParticle1"], timeout=60)
+        assert calls[0][0] == "ncache_create" and calls[0][1]["undo"] is True
 
 
 class TestLocalPath:

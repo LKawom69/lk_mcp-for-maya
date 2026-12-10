@@ -63,7 +63,7 @@ Set in the `env` block of the server entry in `claude_desktop_config.json`.
 | `MAYA_MCP_DEADLINE_COMMAND` | path to `deadlinecommand.exe` |
 | `MAYA_MCP_DEADLINE_TEMPLATE` | JSON `{"job_info": {...}, "plugin_info": {...}}` with studio defaults |
 
-## New tools (12)
+## New tools (13)
 
 Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
 `render_jobs.py` (processes, Deadline), registration in `fork_tools.py`.
@@ -73,22 +73,28 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   below-normal priority. Settings are applied to the live scene, exported and
   restored in a `finally`; the unsaved-changes flag is restored. Images are
   named after the scene; PNG by default.
-- `deadline_workers`, `deadline_submit` - opt-in only. Worker check before
-  submitting (Idle/Rendering/StartingJob, enabled, pool/group match).
+- `deadline_workers`, `deadline_submit`, `deadline_job_status` - opt-in
+  only. Worker check before submitting (Idle/Rendering/StartingJob,
+  enabled, pool/group match; a Worker without pools/groups does not match
+  a named one). `deadline_workers` takes `name=` and `raw=True` (every key
+  Deadline printed); `deadline_job_status` reads `-GetJob <id>` (status,
+  task counts, progress, `raw=True` for all keys).
   Job/plugin info follow the stock Deadline Maya submitter plus common studio
   extras (Department, SecondaryPool, pre/post job+task scripts, GPU options,
   RenderLayer, Camera, SkipExistingFrames). `dry_run=True` shows both files.
   Warns when the scene or output folder is on a local drive (Windows
-  `GetDriveTypeW`).
+  `GetDriveTypeW`). Unsaved changes: the real submit refuses, `dry_run`
+  warns. A real submit was run (Redshift, two render layers, 3 frames):
+  one MayaBatch job, all images written by the farm.
 - `fx_nparticle_emitter`, `fx_ncache_create`, `fx_ncache_list`,
   `fx_ncache_delete` (detaches only, files always kept), `fx_vdb_import`,
   `fx_mash_network`, `fx_alembic_import`.
 
 ## Facts read from the live session (do not guess these again)
 
-- `redshiftOptions.imageFormat` is a **long**, not an enum. Verified by
-  render: `0` = iff, `2` = png. `1` exr, `3` tga, `4` jpg, `5` tif follow the
-  menu order and are **not** verified yet.
+- `redshiftOptions.imageFormat` is a **long**, not an enum. Every value
+  verified by render: `0` iff, `1` exr, `2` png, `3` tga (32-bit,
+  uncompressed), `4` jpg, `5` tif.
 - `RedshiftVolumeShape`: `fileName`, `useFrameExtension`, `frameExtension`,
   `frameOffset`, `velocityGridX/Y/Z`, `velocityScale`, `gridNames`,
   `computedFileNamePattern` (e.g. `name_####.vdb`).
@@ -98,13 +104,25 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   `emission_mode` (0 multiply with ramp, 1 multiply with temperature,
   2 replace), `blackbody_temperature`. There are no `*Channel` attributes.
   The shader connects to `shadingEngine.volumeShader` via `outColor`.
-- EmberGen VDB exports carry the grids `density` and `flames`.
+- EmberGen VDB exports carry the grids `density` and `flames` (all float
+  grids; none of the exports at hand has a velocity grid).
+  `RedshiftVolumeShape.velocityGridX/Y/Z` are empty by default.
 - MASH `Distribute.arrangement`: Linear=1, Radial=2, Spherical=3, Mesh=4,
   inPositionPP=5, Grid=6, Initial State=7, Paint Effects=8, Volume=9. Grid
   ignores `pointCount`; it uses `gridx/gridy/gridz`.
 - `doCreateNclothCache 5 {...}` with the 16-argument list in
   `fork_module.ncache_create` works in Maya 2023 (24 frames, one mcx per
-  frame + xml).
+  frame + xml). Without an undo chunk Maya records it as two steps (the
+  first Ctrl+Z only resets the selection, the second removes the cache
+  node); `fx_ncache_create` now runs as one chunk. Files stay on disk.
+- `fx_nparticle_emitter` with `emitter_type="surface"`: the emitter is
+  parented under the mesh and emits across the whole surface.
+- `fx_alembic_import` with `connect="<node>"`: the AlembicNode drives the
+  existing node's transform; no new nodes are created.
+- Deadline `-GetSlave` prints its keys alphabetically (`AWSInfo` first,
+  then `CurrentJobId`, `CurrentJobName`, ...); Deadline's documented example
+  shows a blank line inside a Worker's block, so blocks are no longer split
+  at blank lines.
 - `deadlinecommand -GetSlaveNames` then `-GetSlave name1,name2,...` gives
   key=value blocks; some Workers repeat inner keys and some names appear
   twice - parse blocks by their first key and de-duplicate by name.
@@ -116,6 +134,14 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   `C:\Program Files\Thinkbox\Deadline10\bin`.
 - With a Deadline Remote Connection Server there is no `NetworkRoot`; the
   repository is not a folder on the client, but `deadlinecommand` works.
+- Local render jobs live in the server's memory. Claude Desktop restarted
+  the server once during a session: the running job finished and wrote its
+  images, but `render_job_status` no longer knew its id.
+- The render job folder (`%LOCALAPPDATA%\mcp-for-maya\...\render_jobs`)
+  was not visible from inside Maya at the path the server reported; read
+  logs through `render_job_status`.
+- `execute_code` cannot run `subprocess` (rule `code-subprocess`): for
+  Deadline use the deadline_* tools.
 - The pattern scanner is not a sandbox; do not route around it from a
   session (e.g. `getattr(mel, "eval")`) - fix the rule instead.
 - Studio-specific details (server names, share paths, submitter names,
@@ -126,7 +152,7 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
 ## Tests and gates
 
 ```
-uv run python -m pytest tests/ -q          # 1656 pass; one test fails only as root
+uv run python -m pytest tests/ -q          # 1664 pass; one test fails only as root
 uv run mypy src                            # strict, must be clean
 uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json
 python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json
@@ -137,14 +163,16 @@ python .github/scripts/check_tdqs_disclosure.py
 New tests: `tests/test_fork_stability.py` (desync peer for both channels,
 re-injection, helper undo/print), `tests/test_fork_render.py` (render jobs
 with a fake renderer, Deadline parsing and `dry_run`, env limits,
-render snapshot against `maya_stub`). Tool-count tests expect 37 tools.
+render snapshot against `maya_stub`, Deadline parsing, job status,
+nCache undo). Tool-count tests expect 38 tools.
 
 ## Open points
 
-- TDQS disclosure elements for the 12 new tools (exempted until 0.9.0 in
+- TDQS disclosure elements for the 13 new tools (exempted until 0.9.0 in
   `.github/tdqs-elements.yaml`).
-- Verify Redshift `imageFormat` values 1, 3, 4, 5 with a render.
-- A real `deadline_submit` (only `dry_run` was run live).
-- `fx_alembic_import` with `connect=`, `fx_nparticle_emitter` with a
-  surface emitter, `fx_vdb_import` with a velocity grid.
-- `fx_ncache_create` is not an undo step (it writes files); document or wrap.
+- Check live with `raw=True`: `current_job` of a rendering Worker and the
+  `-GetJob` keys behind `deadline_job_status` (status, task counts).
+- `fx_vdb_import` with a velocity grid: needs a VDB with one (EmberGen:
+  enable the velocity export). Then read which form Redshift wants in
+  `velocityGridX/Y/Z` (the code puts the one vector grid name in all three).
+- Keep local render job state on disk so a server restart does not lose it.
