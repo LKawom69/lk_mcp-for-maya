@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-10
+
+First release of the fork LKawom69/lk_mcp-for-maya: connection stability,
+background renders, opt-in Deadline submission and FX helpers, checked
+against a live Maya 2023 + Redshift 3.5 + Deadline 10 session. Details,
+verified facts and traps: `docs/FORK_NOTES.md`.
+
+### Added
+
+- **13 fork tools.** Local background renders on a scene copy
+  (`scene_render_start`, `render_job_status`, `render_job_cancel`); opt-in
+  Deadline (`deadline_workers`, `deadline_submit`, `deadline_job_status`)
+  with a Worker check before submitting, the job fields of a customized
+  studio Maya submitter, `dry_run`, and an optional JSON template
+  (`MAYA_MCP_DEADLINE_TEMPLATE`); FX helpers (`fx_nparticle_emitter`,
+  `fx_ncache_create`, `fx_ncache_list`, `fx_ncache_delete`,
+  `fx_vdb_import`, `fx_mash_network`, `fx_alembic_import`). TDQS disclosure
+  elements for these tools are exempted until 0.9.0.
+- **`execute_code`** runs as one undo chunk by default
+  (`MAYA_MCP_UNDO_DEFAULT`), returns printed output, takes a per-call
+  `timeout`, and turns Maya API values into JSON.
+- **Limits via environment** (`MAYA_MCP_TIMEOUT`, `MAYA_MCP_MAX_TIMEOUT`,
+  rate limits, `MAYA_MCP_ALLOW_RULES`, render and Deadline paths).
+
+### Fixed
+
+- After a timeout or cancelled request, later calls no longer read the
+  previous call's late answer or fail on an id mismatch: the connection is
+  dropped and reopened.
+- Injected helper modules are re-injected after a Maya restart instead of
+  failing with `ModuleNotFoundError`.
+- The server answers the MCP handshake while Maya is busy (the first
+  session scan runs in the background).
+- The `code-eval` rule no longer blocks `mel.eval(...)`.
+- Deadline: Worker blocks are no longer split at blank lines (rendering
+  Workers lost their current job); Workers without pools or groups no
+  longer match a named one; `dry_run` warns about unsaved changes.
+- `fx_ncache_create` is one undo step; `render_job_status` with
+  `log_lines=0` returns no log.
+
 ## [0.8.0] - 2026-11-16
 
 Maya correctness plus governance release. World bounding boxes now match Maya's

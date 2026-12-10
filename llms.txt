@@ -3,7 +3,7 @@
 > MCP server for Autodesk Maya: spatial awareness, scene checks, camera
 > planning, checkpoint and read-back, and asset import. Every scene change
 > follows ICEV: look, work out the change, apply it, then check. This file is
-> generated from the tool registry (v0.8.0); do not hand-edit it.
+> generated from the tool registry (v0.8.1); do not hand-edit it.
 
 ## Docs
 

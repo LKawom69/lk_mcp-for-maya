@@ -18,7 +18,7 @@ uv tool list --show-version-specifiers   # shows [required: git+https://...]
   `%APPDATA%\uv\tools\mcp-for-maya\Scripts`, and the install fails with
   `Access is denied (os error 5)`. Leftover processes:
   `Get-Process | Where-Object { $_.Path -like "*uv\tools\mcp-for-maya*" } | Stop-Process -Force`
-- `--reinstall` is needed because the version number (0.8.0) does not change.
+- `--reinstall` is needed as long as the version number (0.8.1) does not change.
 - The package installs two identical entry points, `mcp-for-maya` and
   `maya-mcp-server` (both `maya_mcp_server.__main__:main`).
 - Maya needs nothing: the helper is re-bootstrapped when its source SHA changes.
