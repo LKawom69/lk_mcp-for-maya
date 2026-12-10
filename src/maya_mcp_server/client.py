@@ -443,7 +443,7 @@ class BaseMayaClient(ABC):
                 self._writer.write(
                     (
                         "import maya.cmds as cmds; "
-                        f'cmds.commandPort(name=":{dedicated}", close=True)\n'
+                        f'cmds.commandPort(name="127.0.0.1:{dedicated}", close=True)\n'
                     ).encode()
                 )
                 await self._writer.drain()

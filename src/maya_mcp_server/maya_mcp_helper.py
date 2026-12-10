@@ -413,7 +413,7 @@ def execute(
 def start_command_port(port: int) -> str:
     import maya.cmds as cmds
 
-    cmds.commandPort(name=f":{port}", sourceType="python")
+    cmds.commandPort(name=f"127.0.0.1:{port}", sourceType="python")
     return json.dumps({"success": True, "port": port})
 
 

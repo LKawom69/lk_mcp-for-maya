@@ -62,8 +62,8 @@ def _mcp_for_maya_open_port():
     import maya.cmds as cmds
     try:
         existing = cmds.commandPort(query=True, listPorts=True) or []
-        if not any(str(p) == ":{port}" for p in existing):
-            cmds.commandPort(name=":{port}", sourceType="python")
+        if not any(str(p) == "127.0.0.1:{port}" for p in existing):
+            cmds.commandPort(name="127.0.0.1:{port}", sourceType="python")
             print("[mcp-for-maya] command port :{port} open")
     except Exception as e:
         print("[mcp-for-maya] could not open command port :{port}: %s" % e)
@@ -586,7 +586,7 @@ precedes every write.
 
 ```python
 import maya.cmds as cmds
-cmds.commandPort(name=":{port}", sourceType="python")
+cmds.commandPort(name="127.0.0.1:{port}", sourceType="python")
 ```
 
 验证：
@@ -595,7 +595,7 @@ cmds.commandPort(name=":{port}", sourceType="python")
 print(cmds.commandPort(query=True, listPorts=True))
 ```
 
-应显示包含 `":{port}"` 的列表。
+应显示包含 `"127.0.0.1:{port}"` 的列表。
 
 ### 常见问题排查 / Troubleshooting
 
@@ -727,7 +727,7 @@ def get_connection_diagnostics(port: int = DEFAULT_COMMAND_PORT) -> dict[str, An
             )
             diagnostics["suggestions"].append(
                 f"或者手动在 Script Editor 中执行: "
-                f'cmds.commandPort(name=":{port}", sourceType="python")'
+                f'cmds.commandPort(name="127.0.0.1:{port}", sourceType="python")'
             )
 
     if diagnostics["port_open"]:
@@ -797,7 +797,7 @@ Script Editor 底部有语言选择器，确保显示为 **Python**（不是 MEL
 ### 步骤 3：输入并执行代码
 ```python
 import maya.cmds as cmds
-cmds.commandPort(name=":{port}", sourceType="python")
+cmds.commandPort(name="127.0.0.1:{port}", sourceType="python")
 ```
 选中代码后按 Ctrl+Enter 执行。
 
