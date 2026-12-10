@@ -102,6 +102,9 @@ class RenderJob:
         return sorted(found, key=lambda p: p.stat().st_mtime)
 
     def log_tail(self, lines: int = 25) -> list[str]:
+        # lines=0 means no log: a bare [-0:] slice would return all of it
+        if lines <= 0:
+            return []
         try:
             text = self.log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -371,11 +374,14 @@ async def run_deadlinecommand(exe: str, args: Sequence[str], timeout: float = 60
 
 
 def parse_key_values(text: str) -> list[dict[str, str]]:
-    """Parse -GetSlave output (key=value lines, one block per Worker).
+    """Parse -GetSlave / -GetJob output (key=value lines, one block per item).
 
-    A new block starts at a blank line or when the block's FIRST key comes
-    round again. Other repeated keys stay in their block (first value wins):
-    some Workers carry a key twice, which used to split one Worker in two.
+    A new block starts only when the block's FIRST key comes round again.
+    Blank lines are ignored: Deadline's own -GetSlave example shows one
+    inside a Worker's block (between the CurrentTask* and Slave* keys);
+    splitting there would tear one Worker into two halves and lose its
+    CurrentJob* keys. Other repeated keys stay in their block (first
+    value wins).
     """
     blocks: list[dict[str, str]] = []
     current: dict[str, str] = {}
@@ -383,9 +389,6 @@ def parse_key_values(text: str) -> list[dict[str, str]]:
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
-            if current:
-                blocks.append(current)
-                current, first_key = {}, None
             continue
         if "=" not in line:
             continue
@@ -406,45 +409,61 @@ def _split_list(value: str) -> list[str]:
     return [v.strip().lower() for v in re.split(r"[,;]", value or "") if v.strip()]
 
 
+def _first(info: dict[str, str], *keys: str) -> str:
+    """First non-empty value among keys, compared case-insensitively."""
+    lower = {k.lower(): v for k, v in info.items()}
+    for key in keys:
+        value = lower.get(key.lower(), "").strip()
+        if value:
+            return value
+    return ""
+
+
 def summarize_worker(info: dict[str, str]) -> dict[str, Any]:
-    state = info.get("SlaveState") or info.get("SlaveStatus") or "Unknown"
-    enabled = info.get("SlaveEnabled", "True").strip().lower() != "false"
+    state = _first(info, "SlaveState", "SlaveStatus") or "Unknown"
+    enabled = (_first(info, "SlaveEnabled", "Enabled") or "True").lower() != "false"
     return {
-        "name": info.get("SlaveName") or info.get("HostName") or "?",
+        "name": _first(info, "SlaveName", "Name", "HostName") or "?",
         "state": state,
         "enabled": enabled,
         "available": enabled and state.replace(" ", "").lower() in AVAILABLE_STATES,
         "pools": _split_list(info.get("Pools", "")),
         "groups": _split_list(info.get("Groups", "")),
-        "current_job": info.get("CurrentJobName") or info.get("SlaveCurrentJobName") or "",
-        "message": info.get("SlaveMessage", ""),
+        "current_job": _first(info, "CurrentJobName", "SlaveCurrentJobName", "JobName"),
+        "current_job_id": _first(info, "CurrentJobId", "SlaveCurrentJobId", "JobId"),
+        "message": _first(info, "SlaveMessage", "Message"),
     }
+
+
+def _wanted(value: str | None) -> str | None:
+    """A pool/group to filter on; None, '' and 'none' mean no filter."""
+    if value is None or value.strip().lower() in ("", "none"):
+        return None
+    return value.strip().lower()
 
 
 def filter_workers(
     workers: list[dict[str, Any]], pool: str | None, group: str | None
 ) -> list[dict[str, Any]]:
+    """Workers that can take a job in this pool and group.
+
+    A Worker renders a pool's or group's jobs only when it is assigned to
+    that pool or group, so a Worker with no pools or no groups at all does
+    not match a named one (it still matches 'none').
+    """
+    want_pool, want_group = _wanted(pool), _wanted(group)
     out = []
     for w in workers:
-        if (
-            pool
-            and pool.lower() not in ("none", "")
-            and w["pools"]
-            and pool.lower() not in w["pools"]
-        ):
+        if want_pool and want_pool not in w["pools"]:
             continue
-        if (
-            group
-            and group.lower() not in ("none", "")
-            and w["groups"]
-            and group.lower() not in w["groups"]
-        ):
+        if want_group and want_group not in w["groups"]:
             continue
         out.append(w)
     return out
 
 
-async def deadline_workers(exe: str) -> list[dict[str, Any]]:
+async def deadline_workers(exe: str, raw: bool = False) -> list[dict[str, Any]]:
+    """All Workers, summarized; raw=True adds every key Deadline printed."""
     names_text = await run_deadlinecommand(exe, ["-GetSlaveNames"])
     names = [n.strip() for n in names_text.splitlines() if n.strip() and "=" not in n]
     if not names:
@@ -457,8 +476,87 @@ async def deadline_workers(exe: str) -> list[dict[str, Any]]:
         if worker["name"] in seen:
             continue
         seen.add(worker["name"])
+        if raw:
+            worker["raw"] = dict(block)
         workers.append(worker)
     return workers
+
+
+_JOB_ID_ARG = re.compile(r"^[0-9a-fA-F]{24}$")
+
+# -GetJob prints the job's settings as key=value. Task counts are read from
+# whichever of these keys the installed Deadline prints.
+_JOB_COUNT_KEYS = {
+    "tasks": ("TaskCount",),
+    "completed": ("CompletedChunks", "CompletedTasks"),
+    "rendering": ("RenderingChunks", "RenderingTasks"),
+    "queued": ("QueuedChunks", "QueuedTasks"),
+    "pending": ("PendingChunks", "PendingTasks"),
+    "failed": ("FailedChunks", "FailedTasks"),
+    "suspended": ("SuspendedChunks", "SuspendedTasks"),
+}
+
+
+def _int_or_none(text: str) -> int | None:
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def summarize_job(info: dict[str, str]) -> dict[str, Any]:
+    """The fields of a -GetJob block that answer 'how far is my job?'."""
+    counts = {label: _int_or_none(_first(info, *keys)) for label, keys in _JOB_COUNT_KEYS.items()}
+    total, done = counts["tasks"], counts["completed"]
+    progress = round(done / total, 3) if total and done is not None else None
+    return {
+        "job_id": _first(info, "JobId", "ID", "Id"),
+        "name": _first(info, "Name", "JobName"),
+        "status": _first(info, "Status", "JobStatus", "Stat") or "Unknown",
+        # Deadline 10.3: FramesList is the compact form ("0-2"), Frames the
+        # expanded one ("0,1,2")
+        "frames": _first(info, "FramesList", "JobFrames", "Frames"),
+        "tasks": counts,
+        "progress": progress,
+        "errors": _int_or_none(_first(info, "ErrorReports", "Errors")),
+        "pool": _first(info, "Pool"),
+        "group": _first(info, "Group"),
+        "submitted": _date(_first(info, "SubmitDateTimeString", "SubmitDateTime")),
+        "started": _date(_first(info, "StartedDateTimeString", "StartedDateTime")),
+        "completed": _date(_first(info, "CompletedDateTimeString")),
+        "render_time": _first(info, "TotalRenderTime"),
+        "output_dirs": _output_dirs(info),
+    }
+
+
+def _date(text: str) -> str:
+    # Deadline prints DateTime.MinValue ("01/01/0001 00:00:00") for a date
+    # that has not happened yet, e.g. the completion of a running job
+    return "" if "0001" in text or "Jan 01/01" in text else text
+
+
+def _output_dirs(info: dict[str, str]) -> list[str]:
+    # -GetJob prints them comma-separated as OutputDirectories (read from a
+    # live Deadline 10.3); OutputDirectoryN is the job-info file's spelling
+    joined = _first(info, "OutputDirectories", "JobOutputDirectories")
+    if joined:
+        return [d.strip() for d in joined.split(",") if d.strip()]
+    return [v for k, v in sorted(info.items()) if k.startswith("OutputDirectory") and v]
+
+
+async def deadline_job(exe: str, job_id: str, raw: bool = False) -> dict[str, Any]:
+    """Status of one Deadline job (deadlinecommand -GetJob)."""
+    if not _JOB_ID_ARG.match(job_id):
+        raise ValueError("job_id must be the 24-character hex id deadline_submit returned")
+    text = await run_deadlinecommand(exe, ["-GetJob", job_id])
+    blocks = parse_key_values(text)
+    if not blocks:
+        raise RuntimeError(f"Deadline knows no job {job_id}: {text.strip()[-300:]}")
+    summary = summarize_job(blocks[0])
+    summary["job_id"] = summary["job_id"] or job_id
+    if raw:
+        summary["raw"] = dict(blocks[0])
+    return summary
 
 
 def write_info_file(path: Path, entries: dict[str, Any]) -> None:

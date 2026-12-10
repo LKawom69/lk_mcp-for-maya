@@ -66,8 +66,9 @@
 
 ## Rendering (fork)
 
+- [deadline_job_status](#deadline_job_status): read-only, open-world - Status of a Deadline job (deadlinecommand -GetJob): status, task counts (completed/rendering/queued/failed...), progress, errors and output folders.
 - [deadline_submit](#deadline_submit): mutation, open-world - Submit the open scene to Deadline.
-- [deadline_workers](#deadline_workers): read-only, open-world - List Deadline Workers with state (Idle/Rendering/Offline/Stalled...), enabled flag, pools and groups.
+- [deadline_workers](#deadline_workers): read-only, open-world - List Deadline Workers with state (Idle/Rendering/Offline/Stalled...), enabled flag, pools, groups and the job each one is on.
 - [render_job_cancel](#render_job_cancel): mutation - Stop a running local render job (the whole renderer process tree).
 - [render_job_status](#render_job_status): read-only - Status of a local render job: running/finished/failed/cancelled, images written so far, progress (images / frames) and the log tail.
 - [scene_render_start](#scene_render_start): mutation - Start a local preview render in the background (Render.exe, own process).

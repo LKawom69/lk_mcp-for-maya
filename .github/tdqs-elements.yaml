@@ -386,6 +386,10 @@
       "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
       "due": "0.9.0"
     },
+    "deadline_job_status": {
+      "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
+      "due": "0.9.0"
+    },
     "fx_nparticle_emitter": {
       "reason": "fork tool (LKawom69/lk_mcp-for-maya): disclosure elements follow once it has been exercised against a live Maya 2023 + Redshift 3.5 session",
       "due": "0.9.0"

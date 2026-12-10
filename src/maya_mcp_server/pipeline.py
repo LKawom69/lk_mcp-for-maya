@@ -138,6 +138,7 @@ TOOL_ANNOTATIONS: dict[str, mt.ToolAnnotations] = {
     # fork: render jobs, Deadline, FX
     "render_job_status": _READ,
     "deadline_workers": _READ_NET,
+    "deadline_job_status": _READ_NET,
     "fx_ncache_list": _READ,
     "scene_render_start": _WRITE_SAFE,
     "render_job_cancel": _WRITE_SAFE,
