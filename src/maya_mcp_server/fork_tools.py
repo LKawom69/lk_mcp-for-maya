@@ -34,6 +34,11 @@ _fork_injected: set[str] = set()
 
 _jobs: rj.RenderJobManager | None = None
 
+# redshiftOptions.imageFormat (a long, not an enum). 0 = iff and 2 = png were
+# checked with real renders (Redshift 3.5.14, Maya 2023); the rest follow
+# the order of Redshift's Image Format menu.
+_RS_IMAGE_FORMATS = {"iff": 0, "exr": 1, "png": 2, "tga": 3, "jpg": 4, "tif": 5}
+
 # defaultRenderGlobals.currentRenderer -> name in the Deadline Maya submitter
 _DEADLINE_RENDERERS = {
     "redshift": "Redshift",
@@ -116,6 +121,7 @@ def register_fork_tools(mcp: Any) -> None:
         height: int | None = None,
         output_dir: str | None = None,
         overrides: dict[str, Any] | None = None,
+        image_format: str | None = "png",
         extra_args: list[str] | None = None,
         low_priority: bool = True,
         session_key: str | None = None,
@@ -140,6 +146,8 @@ def register_fork_tools(mcp: Any) -> None:
             output_dir: where images go (default: a per-job folder).
             overrides: "node.attr": value pairs applied to the copy only,
                 e.g. {"redshiftOptions.unifiedMaxSamples": 64}.
+            image_format: png (default) | jpg | exr | tif | tga | iff for
+                Redshift previews; None keeps the scene's format.
             extra_args: additional Render.exe flags, plain tokens only.
             low_priority: run below normal CPU priority (Windows).
         """
@@ -150,6 +158,8 @@ def register_fork_tools(mcp: Any) -> None:
                 raise InputValidationError("width/height must be 16..16384")
         if overrides is not None and not all(isinstance(k, str) and "." in k for k in overrides):
             raise InputValidationError('overrides keys must be "node.attr"')
+        if image_format is not None and image_format.lower() not in _RS_IMAGE_FORMATS:
+            raise InputValidationError(f"image_format must be one of {sorted(_RS_IMAGE_FORMATS)}")
         try:
             extra = rj.validate_extra_args(extra_args)
         except ValueError as exc:
@@ -174,17 +184,26 @@ def register_fork_tools(mcp: Any) -> None:
         job_dir = rj.jobs_root() / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
         out_dir = Path(output_dir).expanduser() if output_dir else job_dir / "images"
+        # The copy carries the scene's own name: Render.exe names images
+        # after the file it renders (<scene>.<frame>.<ext>).
+        scene_name = os.path.splitext(os.path.basename(str(info.get("scene_path") or "")))[0]
+        copy_name = re.sub(r"[^A-Za-z0-9_.-]", "_", scene_name or "untitled") + ".mb"
+        all_overrides = dict(overrides or {})
+        if image_format is not None and str(info.get("renderer")) == "redshift":
+            all_overrides.setdefault(
+                "redshiftOptions.imageFormat", _RS_IMAGE_FORMATS[image_format.lower()]
+            )
         snap = await _call(
             session_key,
             "render_snapshot",
-            str(job_dir / "scene.mb"),
+            str(job_dir / copy_name),
             camera=camera,
             width=width,
             height=height,
             start=start,
             end=end,
             step=step,
-            overrides=overrides,
+            overrides=all_overrides or None,
         )
         renderer = str(snap.get("renderer") or info.get("renderer") or "redshift")
         command = rj.build_render_command(
