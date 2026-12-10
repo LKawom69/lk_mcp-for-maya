@@ -122,7 +122,15 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
 - Deadline `-GetSlave` prints its keys alphabetically (`AWSInfo` first,
   then `CurrentJobId`, `CurrentJobName`, ...); Deadline's documented example
   shows a blank line inside a Worker's block, so blocks are no longer split
-  at blank lines.
+  at blank lines. Verified live: rendering Workers report `current_job` and
+  `current_job_id` (a Worker that has just picked a job up can still show
+  them empty for a moment).
+- Deadline `-GetJob` (10.3) keys read live: `ID`, `Name`, `Status`
+  (Active/Completed/...), `FramesList` (compact) and `Frames` (expanded),
+  `TaskCount`, `CompletedChunks`/`RenderingChunks`/`QueuedChunks`/
+  `PendingChunks`/`FailedChunks`/`SuspendedChunks`, `ErrorReports`,
+  `OutputDirectories` (comma list), `TotalRenderTime`, `*DateTimeString`.
+  A date that has not happened yet is printed as `01/01/0001 00:00:00`.
 - `deadlinecommand -GetSlaveNames` then `-GetSlave name1,name2,...` gives
   key=value blocks; some Workers repeat inner keys and some names appear
   twice - parse blocks by their first key and de-duplicate by name.
@@ -134,6 +142,9 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   `C:\Program Files\Thinkbox\Deadline10\bin`.
 - With a Deadline Remote Connection Server there is no `NetworkRoot`; the
   repository is not a folder on the client, but `deadlinecommand` works.
+- A scene can count as modified right after opening (plug-ins set
+  attributes on load). `deadline_submit` then refuses until it is saved;
+  `save_scene=True` saves it in place.
 - Local render jobs live in the server's memory. Claude Desktop restarted
   the server once during a session: the running job finished and wrote its
   images, but `render_job_status` no longer knew its id.
@@ -152,7 +163,7 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
 ## Tests and gates
 
 ```
-uv run python -m pytest tests/ -q          # 1664 pass; one test fails only as root
+uv run python -m pytest tests/ -q          # 1665 pass; one test fails only as root
 uv run mypy src                            # strict, must be clean
 uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json
 python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json
@@ -170,8 +181,6 @@ nCache undo). Tool-count tests expect 38 tools.
 
 - TDQS disclosure elements for the 13 new tools (exempted until 0.9.0 in
   `.github/tdqs-elements.yaml`).
-- Check live with `raw=True`: `current_job` of a rendering Worker and the
-  `-GetJob` keys behind `deadline_job_status` (status, task counts).
 - `fx_vdb_import` with a velocity grid: needs a VDB with one (EmberGen:
   enable the velocity export). Then read which form Redshift wants in
   `velocityGridX/Y/Z` (the code puts the one vector grid name in all three).

@@ -513,18 +513,35 @@ def summarize_job(info: dict[str, str]) -> dict[str, Any]:
         "job_id": _first(info, "JobId", "ID", "Id"),
         "name": _first(info, "Name", "JobName"),
         "status": _first(info, "Status", "JobStatus", "Stat") or "Unknown",
-        "frames": _first(info, "Frames", "FramesList"),
+        # Deadline 10.3: FramesList is the compact form ("0-2"), Frames the
+        # expanded one ("0,1,2")
+        "frames": _first(info, "FramesList", "JobFrames", "Frames"),
         "tasks": counts,
         "progress": progress,
         "errors": _int_or_none(_first(info, "ErrorReports", "Errors")),
         "pool": _first(info, "Pool"),
         "group": _first(info, "Group"),
-        "submitted": _first(info, "SubmitDateTimeString", "SubmitDateTime"),
-        "completed": _first(info, "CompletedDateTimeString"),
-        "output_dirs": [
-            v for k, v in sorted(info.items()) if k.startswith("OutputDirectory") and v
-        ],
+        "submitted": _date(_first(info, "SubmitDateTimeString", "SubmitDateTime")),
+        "started": _date(_first(info, "StartedDateTimeString", "StartedDateTime")),
+        "completed": _date(_first(info, "CompletedDateTimeString")),
+        "render_time": _first(info, "TotalRenderTime"),
+        "output_dirs": _output_dirs(info),
     }
+
+
+def _date(text: str) -> str:
+    # Deadline prints DateTime.MinValue ("01/01/0001 00:00:00") for a date
+    # that has not happened yet, e.g. the completion of a running job
+    return "" if "0001" in text or "Jan 01/01" in text else text
+
+
+def _output_dirs(info: dict[str, str]) -> list[str]:
+    # -GetJob prints them comma-separated as OutputDirectories (read from a
+    # live Deadline 10.3); OutputDirectoryN is the job-info file's spelling
+    joined = _first(info, "OutputDirectories", "JobOutputDirectories")
+    if joined:
+        return [d.strip() for d in joined.split(",") if d.strip()]
+    return [v for k, v in sorted(info.items()) if k.startswith("OutputDirectory") and v]
 
 
 async def deadline_job(exe: str, job_id: str, raw: bool = False) -> dict[str, Any]:

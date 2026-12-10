@@ -307,6 +307,28 @@ class TestDeadline:
         assert s["output_dirs"] == ["P:/projects/test/images"]
         assert rj.summarize_job({})["status"] == "Unknown"
 
+    def test_job_summary_live_key_names(self):
+        # key names as a live Deadline 10.3 prints them for -GetJob
+        info = {
+            "ID": "65a1b2c3d4e5f6a7b8c9d0e1",
+            "Name": "shot010_v003.mb lighting",
+            "Status": "Completed",
+            "Frames": "0,1,2",
+            "FramesList": "0-2",
+            "TaskCount": "3",
+            "CompletedChunks": "3",
+            "ErrorReports": "0",
+            "OutputDirectories": "P:/projects/test/images,P:/projects/test/aov",
+            "TotalRenderTime": "00:03:17.0720000",
+        }
+        s = rj.summarize_job(info)
+        assert s["job_id"] == "65a1b2c3d4e5f6a7b8c9d0e1"
+        assert s["frames"] == "0-2" and s["progress"] == 1.0 and s["errors"] == 0
+        assert s["output_dirs"] == ["P:/projects/test/images", "P:/projects/test/aov"]
+        assert s["render_time"] == "00:03:17.0720000"
+        running = rj.summarize_job({"CompletedDateTimeString": "01/01/0001 00:00:00"})
+        assert running["completed"] == ""
+
     async def test_job_status_rejects_bad_ids(self):
         with pytest.raises(ValueError):
             await rj.deadline_job("deadlinecommand", "abc; rm -rf /")
