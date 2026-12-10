@@ -410,12 +410,13 @@ def ncache_delete(nodes: list[str]) -> dict[str, Any]:
 
 _FRAME_RE = re.compile(r"^(?P<stem>.*?)(?P<sep>[._-]?)(?P<num>\d+)(?P<ext>\.vdb)$", re.IGNORECASE)
 
-# RedshiftVolume shader channel attributes and the EmberGen grid each one
-# prefers, in order. Only attributes the installed Redshift has are set.
+# RedshiftVolume shader grid-name attributes and the EmberGen grid each one
+# prefers, in order. Names read from a live Redshift 3.5.14 RedshiftVolume
+# (density_name drives scatter + absorption; emission_name the glow).
+# Only attributes the installed Redshift has are set.
 _CHANNEL_PREFS: dict[str, tuple[str, ...]] = {
-    "scatteringChannel": ("density", "smoke", "soot"),
-    "absorptionChannel": ("density", "smoke", "soot"),
-    "emissionChannel": ("flames", "flame", "temperature", "heat", "fire"),
+    "density_name": ("density", "smoke", "soot"),
+    "emission_name": ("flames", "flame", "fire", "temperature", "heat"),
 }
 
 
