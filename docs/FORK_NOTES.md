@@ -63,6 +63,8 @@ Set in the `env` block of the server entry in `claude_desktop_config.json`.
 | `MAYA_MCP_RENDER_PARALLEL` | 1 local render job at a time |
 | `MAYA_MCP_DEADLINE_COMMAND` | path to `deadlinecommand.exe` |
 | `MAYA_MCP_DEADLINE_TEMPLATE` | JSON `{"job_info": {...}, "plugin_info": {...}}` with studio defaults |
+| `MAYA_MCP_LOG_FILE` | also write the server log to this file (rotated at 2 MiB, 3 old files); same as `--log-file` |
+| `MAYA_MCP_LOG_LEVEL` | level of that file, default INFO (DEBUG shows every skipped probe) |
 
 ## New tools (13)
 
@@ -173,10 +175,11 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
   store on GitHub: a pushed commit stays reachable by SHA even after the fork
   is deleted; only GitHub Support can purge it.
 
-- The server logs only to stderr, and only WARNING and above unless it is
-  started with `-v`/`-vv`. Discovery and probe results (`Discovered Maya
-  session`, failed probes) are INFO/DEBUG, so a default install leaves no
-  trace of them. Claude Desktop installed from the website is an MSIX
+- The server logs to stderr, WARNING and above unless it is started with
+  `-v`/`-vv`, and Claude Desktop keeps no stderr log. For a record set
+  `MAYA_MCP_LOG_FILE`: the file gets INFO by default - discovery, pruned
+  sessions and every failed probe with its reason (`Probe of host:port
+  failed: ...`) and the cooldown before the next one. Claude Desktop installed from the website is an MSIX
   package on Windows; its data lives under
   `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude`, and no
   `logs` folder with an MCP server log was found there.
@@ -184,7 +187,7 @@ Maya side: `fork_module.py`, injected as `_mcp_fork`. Host side:
 ## Tests and gates
 
 ```
-uv run python -m pytest tests/ -q          # 1665 pass; one test fails only as root
+uv run python -m pytest tests/ -q          # 1677 pass; one test fails only as root
 uv run mypy src                            # strict, must be clean
 uvx ruff@0.17.6 check . --output-format=json --exit-zero > ruff-report.json
 python .github/scripts/check_ruff_budget.py ruff-report.json .github/ruff-baseline.json
@@ -192,7 +195,8 @@ python .github/scripts/check_llms_txt.py --write   # after any tool docstring ch
 python .github/scripts/check_tdqs_disclosure.py
 ```
 
-New tests: `tests/test_fork_stability.py` (desync peer for both channels,
+New tests: `tests/test_fork_logging.py` (file log, probe failure lines),
+`tests/test_fork_stability.py` (desync peer for both channels,
 re-injection, helper undo/print), `tests/test_fork_render.py` (render jobs
 with a fake renderer, Deadline parsing and `dry_run`, env limits,
 render snapshot against `maya_stub`, Deadline parsing, job status,
@@ -212,5 +216,6 @@ nCache undo). Tool-count tests expect 38 tools.
   already-open 7001 within ~40 s. `add_session(port=7001)` connects at once
   every time. Suspected: the first probe after the port reappears fails and
   `failed_port_retry_after` (60 s) holds the next try back; unconfirmed,
-  because there is no log (see Traps). Next step: an opt-in file log
-  (env var or CLI flag) at DEBUG, then reproduce and fix the cause.
+  because there was no log (see Traps). Next step: set `MAYA_MCP_LOG_FILE`
+  (and `MAYA_MCP_LOG_LEVEL=DEBUG`), reproduce, read the probe failure
+  reason, then fix the cause.
